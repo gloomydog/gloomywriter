@@ -192,6 +192,10 @@ export function create(parent, opts = {}) {
     scrollDOM: view.scrollDOM,
     /** Full document with embedded data expanded (for saving / preview). */
     getText: () => expand(doc().toString()),
+    /** Embedded data behind token "#n" (1-based), or undefined. */
+    blob: n => blobs[n - 1],
+    /** The CodeMirror Text (iterate it instead of building one big string). */
+    doc,
     /** Editor text as shown (tokens instead of embedded data); positions refer to this. */
     text: () => doc().toString(),
     length: () => doc().length,

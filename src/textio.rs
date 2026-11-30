@@ -2,6 +2,7 @@
 //! character encoding and BOM, line endings, atomic saves, and change detection.
 
 use std::{
+    borrow::Cow,
     fs::{self, File, OpenOptions},
     hash::{Hash, Hasher},
     io::{self, Write},
@@ -102,8 +103,13 @@ pub fn decode(bytes: &[u8]) -> Decoded {
     };
     let (text, lossy) = encoding.decode_without_bom_handling(&bytes[bom_len..]);
     let eol = detect_eol(&text);
+    // One copy at most: reuse the decoder's string when the line endings are already "\n".
+    let converted = match convert_eol(&text, Eol::Lf) {
+        Cow::Owned(s) => Some(s),
+        Cow::Borrowed(_) => None,
+    };
     Decoded {
-        text: normalize_eol(&text),
+        text: converted.unwrap_or_else(|| text.into_owned()),
         format: Format { encoding, bom: bom_len > 0, eol },
         lossy,
     }
@@ -137,27 +143,55 @@ pub fn detect_eol(s: &str) -> Eol {
     }
 }
 
+#[cfg(test)]
 pub fn normalize_eol(s: &str) -> String {
-    if !s.contains('\r') {
-        return s.to_owned();
+    convert_eol(s, Eol::Lf).into_owned()
+}
+
+/// Every line break ("\r\n", "\r" or "\n") written as `eol`, in a single pass.
+/// Borrows when nothing would change.
+pub fn convert_eol(s: &str, eol: Eol) -> Cow<'_, str> {
+    let (nl, unchanged) = match eol {
+        Eol::Lf => ("\n", !s.contains('\r')),
+        Eol::CrLf => ("\r\n", !s.contains(['\r', '\n'])),
+        Eol::Cr => ("\r", !s.contains('\n')),
+    };
+    if unchanged {
+        return Cow::Borrowed(s);
     }
-    s.replace("\r\n", "\n").replace('\r', "\n")
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(if eol == Eol::CrLf { s.len() + s.len() / 16 } else { s.len() });
+    let mut start = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let len = match b[i] {
+            b'\r' if b.get(i + 1) == Some(&b'\n') => 2,
+            b'\r' | b'\n' => 1,
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        out.push_str(&s[start..i]);
+        out.push_str(nl);
+        i += len;
+        start = i;
+    }
+    out.push_str(&s[start..]);
+    Cow::Owned(out)
 }
 
 /// Encode for writing. Err(n) = n characters can't be represented in the encoding.
 pub fn encode(text: &str, f: &Format) -> Result<Vec<u8>, usize> {
-    let text = normalize_eol(text);
-    let text = match f.eol {
-        Eol::Lf => text,
-        Eol::CrLf => text.replace('\n', "\r\n"),
-        Eol::Cr => text.replace('\n', "\r"),
-    };
+    let text = convert_eol(text, f.eol);
     let enc = f.encoding;
     if enc == UTF_8 {
-        let mut out = Vec::with_capacity(text.len() + 3);
-        if f.bom {
-            out.extend_from_slice(b"\xEF\xBB\xBF");
+        if !f.bom {
+            // No further copy when the line endings were converted.
+            return Ok(text.into_owned().into_bytes());
         }
+        let mut out = Vec::with_capacity(text.len() + 3);
+        out.extend_from_slice(b"\xEF\xBB\xBF");
         out.extend_from_slice(text.as_bytes());
         return Ok(out);
     }
@@ -339,6 +373,19 @@ mod tests {
         assert_eq!(detect_eol("a\r\nb\r\n"), Eol::CrLf);
         assert_eq!(detect_eol("a\rb\r"), Eol::Cr);
         assert_eq!(normalize_eol("a\r\nb\rc\n"), "a\nb\nc\n");
+    }
+
+    #[test]
+    fn eol_conversion() {
+        assert!(matches!(convert_eol("a\nb", Eol::Lf), Cow::Borrowed(_)));
+        assert!(matches!(convert_eol("a\rb", Eol::Cr), Cow::Borrowed(_)));
+        assert!(matches!(convert_eol("ab", Eol::CrLf), Cow::Borrowed(_)));
+        assert_eq!(convert_eol("a\r\nb\rc\nd", Eol::Lf), "a\nb\nc\nd");
+        assert_eq!(convert_eol("a\r\nb\rc\nd\n", Eol::CrLf), "a\r\nb\r\nc\r\nd\r\n");
+        assert_eq!(convert_eol("a\r\nb\rc\n", Eol::Cr), "a\rb\rc\r");
+        assert_eq!(convert_eol("\r\n\r\n日本\r", Eol::Lf), "\n\n日本\n");
+        let f = Format { encoding: UTF_8, bom: false, eol: Eol::CrLf };
+        assert_eq!(encode("x\ny\n", &f).unwrap(), b"x\r\ny\r\n");
     }
 
     #[test]

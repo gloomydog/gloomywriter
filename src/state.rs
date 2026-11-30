@@ -116,11 +116,16 @@ impl AppState {
         }
     }
 
-    pub fn add_recent(&mut self, p: &Path) {
+    /// Returns false when nothing changed (`p` was already first and the last file).
+    pub fn add_recent(&mut self, p: &Path) -> bool {
+        if self.recent.first().map(PathBuf::as_path) == Some(p) && self.last.as_deref() == Some(p) {
+            return false;
+        }
         self.recent.retain(|r| r != p);
         self.recent.insert(0, p.to_path_buf());
         self.recent.truncate(MAX_RECENT);
         self.last = Some(p.to_path_buf());
+        true
     }
 }
 
@@ -155,13 +160,16 @@ pub fn write_recovery(path: Option<&Path>, mode: &str, text: &str) {
     if let Some(d) = f.parent() {
         let _ = fs::create_dir_all(d);
     }
-    let r = Recovery {
-        pid: std::process::id(),
-        time: now_secs(),
-        path: path.map(Path::to_path_buf),
-        mode: mode.to_owned(),
-        text: text.to_owned(),
-    };
+    // Same JSON as `Recovery`, but borrowing the (possibly large) text instead of copying it.
+    #[derive(Serialize)]
+    struct RecoveryRef<'a> {
+        pid: u32,
+        time: u64,
+        path: Option<&'a Path>,
+        mode: &'a str,
+        text: &'a str,
+    }
+    let r = RecoveryRef { pid: std::process::id(), time: now_secs(), path, mode, text };
     if let Ok(json) = serde_json::to_vec(&r) {
         let _ = atomic_write(&f, &json);
     }
@@ -222,7 +230,8 @@ mod tests {
         for i in 0..20 {
             s.add_recent(Path::new(&format!("/f{i}.md")));
         }
-        s.add_recent(Path::new("/f5.md"));
+        assert!(s.add_recent(Path::new("/f5.md")));
+        assert!(!s.add_recent(Path::new("/f5.md")), "re-adding the first entry is a no-op");
         assert_eq!(s.recent.len(), MAX_RECENT);
         assert_eq!(s.recent[0], PathBuf::from("/f5.md"));
         assert_eq!(s.recent.iter().filter(|p| p.as_path() == Path::new("/f5.md")).count(), 1);

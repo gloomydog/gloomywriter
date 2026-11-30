@@ -303,25 +303,61 @@ function schedule() {
   clearTimeout(timer);
   timer = setTimeout(flush, mode === 'html' ? sizeDelay(300, 5000, 1200) : sizeDelay(50, 20000, 400));
 }
-// The full text goes to Rust only when Rust needs it: to render the Markdown preview,
-// and with commands that save, export or may have to save (see cmd()).
+// The full text goes to Rust only with commands that save, export or may have to save
+// (see cmd()). The Markdown preview is rendered from renderText() instead.
 function flush() {
   clearTimeout(timer);
   if (!pending) return;
   pending = false;
   if (mode === 'html') renderHtml();
-  else if (previewVisible()) post({ t: 'edit', text: E.getText(), render: true });
+  else if (previewVisible()) post({ t: 'edit', md: renderText() });
 }
-const ALWAYS_TEXT = new Set(['save', 'saveAs', 'exportHtml', 'exportPdf', 'render']);
-const TEXT_IF_DIRTY = new Set(['new', 'open', 'openPath', 'close']);
+const ALWAYS_TEXT = new Set(['save', 'saveAs', 'exportHtml', 'exportPdf']);
+// pasteImage may have to save an untitled document first.
+const TEXT_IF_DIRTY = new Set(['new', 'open', 'openPath', 'close', 'pasteImage', 'pasteImageNative']);
 function cmd(name, extra) {
-  clearTimeout(timer); pending = false;
-  if (mode === 'html' && previewVisible()) renderHtml();
+  flush(); // a pending preview update goes out first; nothing is re-rendered otherwise
   const msg = Object.assign({ t: name }, extra);
-  if (ALWAYS_TEXT.has(name) || (dirty && TEXT_IF_DIRTY.has(name)) || (name === 'mode' && extra.mode === 'markdown')) {
-    msg.text = E.getText();
-  }
+  if (ALWAYS_TEXT.has(name) || (dirty && TEXT_IF_DIRTY.has(name))) msg.text = E.getText();
   post(msg);
+}
+function requestRender() {
+  clearTimeout(timer); pending = false;
+  post({ t: 'render', md: renderText() });
+}
+
+/* ---------- embedded data in the Markdown preview ---------- */
+// Folded base64 data (editor tokens "⟦image/png;base64 · 3.7 MB #1⟧") goes to Rust as a
+// short marker, not as MBs of data on every keystroke. The preview frame gets each data
+// string once and puts it back in place of the marker. The marker changes with every
+// loaded document, because token numbers start again at 1.
+const TOKEN_RE = /\u27E6[^\u27E7\n]*? #(\d+)\u27E7/g;
+let MARK = '', MARK_RE = null, sentBlobs = new Set();
+function newMark() {
+  MARK = 'gwb' + Math.random().toString(36).slice(2, 10) + 'z';
+  MARK_RE = new RegExp(MARK + '([0-9]+)z', 'g');
+}
+newMark();
+function renderText() {
+  const t = E.text();
+  return t.includes('\u27E6') ? t.replace(TOKEN_RE, (m, n) => (E.blob(+n) !== undefined ? MARK + n + 'z' : m)) : t;
+}
+const expandMarks = h => (h.includes(MARK) ? h.replace(MARK_RE, (m, n) => { const d = E.blob(+n); return d === undefined ? m : d; }) : h);
+/** Message for the preview frame: the HTML plus any data it doesn't have yet. */
+function htmlMsg(html) {
+  const msg = { html, mark: MARK };
+  if (html.includes(MARK)) {
+    let blobs = null;
+    for (const m of html.matchAll(MARK_RE)) {
+      if (sentBlobs.has(m[1])) continue;
+      const d = E.blob(+m[1]);
+      if (d === undefined) continue;
+      (blobs || (blobs = {}))[m[1]] = d;
+      sentBlobs.add(m[1]);
+    }
+    if (blobs) msg.blobs = blobs;
+  }
+  return msg;
 }
 // Crash recovery: Rust keeps a copy of unsaved work, refreshed after a pause in typing.
 let snapTimer = 0;
@@ -351,19 +387,43 @@ const FRAME_COMMON = `
 `;
 const SHELL_SCRIPT = `
 (function(){
+  // Embedded data: marker -> data string (see htmlMsg in the parent).
+  var B={}, mark='', markRe=null;
+  function sub(m,id){ return B[id]!==undefined?B[id]:m; }
+  function resolve(n){
+    var w=document.createTreeWalker(n,5), x=n, i, a;
+    do {
+      if(x.nodeType===3){ if(x.data.indexOf(mark)>=0) x.data=x.data.replace(markRe,sub); }
+      else if(x.nodeType===1){ for(i=0;i<x.attributes.length;i++){ a=x.attributes[i]; if(a.value.indexOf(mark)>=0) a.value=a.value.replace(markRe,sub); } }
+    } while((x=w.nextNode()));
+    return n;
+  }
+  // Unchanged top-level blocks are kept, so images don't reload. Blocks are compared in
+  // their unresolved form (markers, not data): "shadow" runs parallel to body.childNodes
+  // and holds the same node, or, for a block containing markers, its unresolved original.
+  var shadow=[];
   function patch(html){
     var t=document.createElement('template'); t.innerHTML=html;
     var b=document.body, on=Array.prototype.slice.call(b.childNodes), nn=Array.prototype.slice.call(t.content.childNodes);
-    var s=0; while(s<on.length&&s<nn.length&&on[s].isEqualNode(nn[s])) s++;
-    var eo=on.length-1, en=nn.length-1;
-    while(eo>=s&&en>=s&&on[eo].isEqualNode(nn[en])){eo--;en--;}
-    var ref=on[eo+1]||null, i;
+    if(on.length!==shadow.length) shadow=on; // changed by a script in the document
+    var marked=!!mark&&html.indexOf(mark)>=0;
+    var s=0; while(s<shadow.length&&s<nn.length&&shadow[s].isEqualNode(nn[s])) s++;
+    var eo=shadow.length-1, en=nn.length-1;
+    while(eo>=s&&en>=s&&shadow[eo].isEqualNode(nn[en])){eo--;en--;}
+    var ref=on[eo+1]||null, i, n;
     for(i=s;i<=eo;i++) b.removeChild(on[i]);
-    for(i=s;i<=en;i++) b.insertBefore(nn[i],ref);
+    for(i=s;i<=en;i++){
+      n=nn[i];
+      if(marked&&(n.nodeType===1?n.outerHTML:n.textContent||'').indexOf(mark)>=0) n=resolve(n.cloneNode(true));
+      b.insertBefore(n,ref);
+    }
+    shadow=shadow.slice(0,s).concat(nn.slice(s,en+1),shadow.slice(eo+1));
   }
   ${FRAME_COMMON}
   addEventListener('message',function(e){
-    var d=e.data||{};
+    var d=e.data||{}, k;
+    if(d.mark&&d.mark!==mark){ mark=d.mark; markRe=new RegExp(mark+'([0-9]+)z','g'); B={}; }
+    if(d.blobs) for(k in d.blobs) B[k]=d.blobs[k];
     if(d.html!==undefined) patch(d.html);
     if(d.theme) document.documentElement.setAttribute('data-theme',d.theme);
     common(d);
@@ -406,7 +466,8 @@ window.addEventListener('message', e => {
   const d = e.data || {};
   if (d.ready && mode === 'markdown') {
     shellReady = true;
-    toFrame({ html: lastHtml, scroll: $('#c-sync').checked ? edRatio() : pvRatio, zoom });
+    sentBlobs = new Set(); // a new frame has none of the embedded data yet
+    toFrame(Object.assign(htmlMsg(lastHtml), { scroll: $('#c-sync').checked ? edRatio() : pvRatio, zoom }));
   }
   if (typeof d.ratio === 'number') pvRatio = d.ratio;
   if (typeof d.openUrl === 'string') post({ t: 'openUrl', url: d.openUrl });
@@ -437,7 +498,7 @@ function renderHtml() {
 
 function refreshPreview() {
   if (!previewVisible()) return;
-  if (mode === 'markdown') { if (!shellReady) buildShell(); cmd('render'); }
+  if (mode === 'markdown') { if (!shellReady) buildShell(); requestRender(); }
   else renderHtml();
 }
 
@@ -457,8 +518,10 @@ window.App = {
     // keepView: reloaded after an outside change -> keep caret and scroll position
     const keep = d.keepView ? { sel: E.sel(), top: E.topPos() } : null;
     dirty = !!d.dirty; lastHtml = ''; if (!keep) pvRatio = 0;
-    E.setText(d.text);          // also resets undo history
+    E.setText(d.text);          // also resets undo history and the embedded-data table
+    newMark(); sentBlobs = new Set();
     setMode(d.mode, false);
+    if (mode === 'markdown' && previewVisible()) requestRender();
     if (keep) {
       const n = E.length();
       E.setSel(Math.min(keep.sel[0], n), Math.min(keep.sel[1], n), false);
@@ -473,7 +536,7 @@ window.App = {
   },
   preview(html) {
     lastHtml = html;
-    if (mode === 'markdown' && shellReady) toFrame({ html });
+    if (mode === 'markdown' && shellReady) toFrame(htmlMsg(html));
   },
   status(s) {
     dirty = s.dirty;
@@ -508,7 +571,7 @@ function setMode(m, notify) {
   if (m === 'markdown') { if (previewVisible()) buildShell(); }
   else renderHtml();
   setTimeout(refreshOutline, 0);
-  if (notify) cmd('mode', { mode: m });
+  if (notify) cmd('mode', m === 'markdown' && previewVisible() ? { mode: m, md: renderText() } : { mode: m });
 }
 function setView(v) {
   if (v !== 'editor') lastSplitView = v;
@@ -577,15 +640,18 @@ function updatePos() {
 }
 // Single pass, no regex arrays: stays fast on multi-MB documents.
 function updateCounts() {
-  const v = E.text(), n = v.length;
+  const n = E.length();
   let words = 0, inWord = false;
-  for (let i = 0; i < n; i++) {
+  for (const it = E.doc().iter(); !it.next().done;) {
+    const v = it.value;
+    for (let i = 0; i < v.length; i++) {
     const c = v.charCodeAt(i);
     if ((c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xAC00 && c <= 0xD7AF)) {
       words++; inWord = false;
     } else if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 39 || c === 45 || c === 0x2019 || (c >= 0xC0 && c <= 0x24F)) {
       if (!inWord) { words++; inWord = true; }
     } else inWord = false;
+    }
   }
   $('#st-count').textContent = words.toLocaleString('en') + ' words · ' + n.toLocaleString('en') + ' chars';
 }
@@ -843,8 +909,9 @@ E.view.dom.addEventListener('paste', e => {
 /* ---------- outline ---------- */
 let outlineItems = [], outlineTimer = 0;
 function parseOutline() {
-  const v = E.text(), items = [];
+  const items = [];
   if (isHtml()) {
+    const v = E.text();
     const re = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi;
     let m;
     while ((m = re.exec(v))) {
@@ -854,7 +921,8 @@ function parseOutline() {
     return items;
   }
   let pos = 0, fence = null;
-  for (const line of v.split('\n')) {
+  for (const it = E.doc().iterLines(); !it.next().done;) {
+    const line = it.value;
     const f = /^\s*(```|~~~)/.exec(line);
     if (f) { if (!fence) fence = f[1]; else if (f[1] === fence) fence = null; }
     else if (!fence) {
@@ -867,8 +935,8 @@ function parseOutline() {
 }
 const esc = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 function refreshOutline() {
-  if (!document.body.classList.contains('show-outline')) return;
-  outlineItems = parseOutline();
+  if (!document.body.classList.contains('show-outline')) { outlineItems = []; return; }
+  outlineItems = parseOutline(); outlineCur = null;
   $('#outline').innerHTML = outlineItems.length
     ? outlineItems.map((it, i) => '<div class="ol-item lv' + it.level + '" data-i="' + i + '" style="padding-left:' +
         (10 + (it.level - 1) * 14) + 'px" title="' + esc(it.text) + '">' + esc(it.text) + '</div>').join('')
@@ -879,14 +947,18 @@ function scheduleOutline() {
   clearTimeout(outlineTimer);
   outlineTimer = setTimeout(refreshOutline, sizeDelay(250, 20000, 1000));
 }
+// Runs on every caret move: binary search, and the DOM is touched only when it changes.
+let outlineCur = null;
 function markOutline() {
   if (!outlineItems.length) return;
   const p = selRange()[0];
-  let cur = -1;
-  for (let i = 0; i < outlineItems.length && outlineItems[i].pos <= p; i++) cur = i;
-  document.querySelectorAll('.ol-item.cur').forEach(x => x.classList.remove('cur'));
-  const el = document.querySelector('.ol-item[data-i="' + cur + '"]');
+  let lo = 0, hi = outlineItems.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (outlineItems[mid].pos <= p) lo = mid + 1; else hi = mid; }
+  const el = $('#outline').children[lo - 1] || null;
+  if (el === outlineCur) return;
+  if (outlineCur) outlineCur.classList.remove('cur');
   if (el) el.classList.add('cur');
+  outlineCur = el;
 }
 function gotoHeading(i) {
   const it = outlineItems[i];
@@ -909,7 +981,7 @@ function setOutline(on) {
   $('#c-outline').checked = on;
   $('#b-outline').classList.toggle('on', on);
   store.set('outline', on);
-  if (on) refreshOutline();
+  refreshOutline();
 }
 function toggleOutline() { setOutline(!document.body.classList.contains('show-outline')); }
 
@@ -1008,14 +1080,14 @@ E.view.dom.addEventListener('paste', e => {
     e.preventDefault(); e.stopPropagation();
     const file = item.getAsFile(), ext = (item.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '');
     const fr = new FileReader();
-    fr.onload = () => post({ t: 'pasteImage', ext, data: String(fr.result).split(',')[1] || '' });
+    fr.onload = () => cmd('pasteImage', { ext, data: String(fr.result).split(',')[1] || '' });
     fr.readAsDataURL(file);
     return;
   }
   // Nothing usable in the web clipboard (e.g. a screenshot on Linux): ask the native side.
   if (!dt.getData('text/plain') && !dt.getData('text/html')) {
     e.preventDefault(); e.stopPropagation();
-    post({ t: 'pasteImageNative' });
+    cmd('pasteImageNative');
   }
 }, true);
 
@@ -1105,7 +1177,7 @@ function doPrint() {
     pf.style.cssText = 'position:fixed;width:0;height:0;border:0;left:-9999px';
     pf.srcdoc = '<!DOCTYPE html><html data-theme="light"><head><meta charset="utf-8"><base href="' + DOC_BASE +
       '"><title>' + $('#st-name').textContent.replace(/</g, '&lt;') + '</title><style>' + PREVIEW_CSS +
-      '</style></head><body class="markdown-body">' + lastHtml + '</body></html>';
+      '</style></head><body class="markdown-body">' + expandMarks(lastHtml) + '</body></html>';
     pf.onload = () => { try { pf.contentWindow.focus(); pf.contentWindow.print(); } catch {} setTimeout(() => pf.remove(), 1000); };
     flush(); setTimeout(() => document.body.appendChild(pf), 80);
   } else {

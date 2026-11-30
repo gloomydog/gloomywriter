@@ -16,6 +16,7 @@ use std::{
 use base64::Engine as _;
 use dialogs::SaveChoice;
 use pulldown_cmark::{html, Options, Parser};
+use serde::Serialize;
 use serde_json::{json, Value};
 use state::{AppState, WindowGeom};
 use tao::{
@@ -76,7 +77,9 @@ enum UserEvent {
 
 struct Doc {
     /// Latest text known to Rust. The UI sends it along with every command that needs it
-    /// (save, export, preview, ...), not on every keystroke.
+    /// (save, export, close, ...), not on every keystroke. The Markdown preview is rendered
+    /// from a separate `md` field (embedded base64 data replaced by short markers), which
+    /// is not stored here.
     text: String,
     path: Option<PathBuf>,
     dirty: bool,
@@ -242,12 +245,15 @@ fn main() -> wry::Result<()> {
 impl App {
     /// Returns true when the application should exit.
     fn handle(&mut self, msg: &str) -> bool {
-        let Ok(v) = serde_json::from_str::<Value>(msg) else { return false };
-        let s = |k: &str| v[k].as_str().unwrap_or("").to_owned();
-        // Commands that need the document carry its current text.
-        if let Some(t) = v["text"].as_str() {
-            self.doc.text = t.to_owned();
+        let Ok(mut v) = serde_json::from_str::<Value>(msg) else { return false };
+        // Commands that need the document carry its current text: move it out of the
+        // message instead of copying it (it can be many MB with embedded images).
+        if let Some(Value::String(t)) = v.get_mut("text").map(Value::take) {
+            self.doc.text = t;
         }
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_owned();
+        // Text to render for the Markdown preview, if the message asks for a render.
+        let md = v["md"].as_str();
         match v["t"].as_str().unwrap_or("") {
             "ready" => {
                 self.ui_ready = true;
@@ -262,11 +268,15 @@ impl App {
             "edit" => {
                 self.doc.dirty = true;
                 self.update_title();
-                if v["render"].as_bool().unwrap_or(false) {
-                    self.send_preview();
+                if let Some(md) = md {
+                    self.send_preview(md);
                 }
             }
-            "render" => self.send_preview(),
+            "render" => {
+                if let Some(md) = md {
+                    self.send_preview(md);
+                }
+            }
             // Periodic copy of unsaved work for crash recovery.
             "snapshot" => {
                 if self.doc.dirty {
@@ -276,7 +286,9 @@ impl App {
             "mode" => {
                 self.doc.mode = Mode::from_str(&s("mode"));
                 self.send_status();
-                self.send_preview();
+                if let Some(md) = md {
+                    self.send_preview(md);
+                }
             }
             "setFormat" => {
                 if let Some(f) = v["encoding"].as_str().and_then(|l| self.doc.format.with_encoding_label(l)) {
@@ -314,7 +326,7 @@ impl App {
                 }
             }
             // From the drop handler: let the UI attach the current text, then open.
-            "droppedRaw" => self.js("dropped", Value::String(s("path"))),
+            "droppedRaw" => self.js("dropped", s("path")),
             "openPath" => {
                 let p = PathBuf::from(s("path"));
                 if self.confirm_discard() {
@@ -369,20 +381,46 @@ impl App {
 
     // ------------------------------------------------------------ UI plumbing
 
-    fn js(&self, func: &str, arg: Value) {
-        let _ = self.webview.evaluate_script(&format!("App.{func}({arg})"));
+    /// Call `App.<func>(<arg as JSON>)` in the UI. The script is built in one buffer, so a
+    /// large argument (document text, rendered HTML) is serialized once and not copied again.
+    fn js(&self, func: &str, arg: impl Serialize) {
+        let mut buf = Vec::with_capacity(64);
+        buf.extend_from_slice(b"App.");
+        buf.extend_from_slice(func.as_bytes());
+        buf.push(b'(');
+        if serde_json::to_writer(&mut buf, &arg).is_err() {
+            return;
+        }
+        buf.push(b')');
+        // serde_json only writes valid UTF-8.
+        if let Ok(script) = String::from_utf8(buf) {
+            let _ = self.webview.evaluate_script(&script);
+        }
     }
 
+    /// Sends the document to the editor. The UI asks for a preview render itself once the
+    /// text is loaded (with embedded data folded), so none is sent from here.
     fn send_load(&mut self, keep_view: bool) {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Load<'a> {
+            text: &'a str,
+            mode: &'static str,
+            name: String,
+            dirty: bool,
+            keep_view: bool,
+        }
         self.js(
             "load",
-            json!({
-                "text": self.doc.text, "mode": self.doc.mode.as_str(), "name": self.doc.name(),
-                "dirty": self.doc.dirty, "keepView": keep_view,
-            }),
+            Load {
+                text: &self.doc.text,
+                mode: self.doc.mode.as_str(),
+                name: self.doc.name(),
+                dirty: self.doc.dirty,
+                keep_view,
+            },
         );
         self.send_status();
-        self.send_preview();
         self.update_title();
     }
 
@@ -417,14 +455,14 @@ impl App {
         self.js("recent", Value::Array(list));
     }
 
-    fn send_preview(&self) {
+    fn send_preview(&self, md: &str) {
         if self.doc.mode == Mode::Markdown {
-            self.js("preview", Value::String(render_markdown(&self.doc.text)));
+            self.js("preview", render_markdown(md));
         }
     }
 
     fn toast(&self, msg: &str) {
-        self.js("toast", Value::String(msg.into()));
+        self.js("toast", msg);
     }
 
     fn error(&self, msg: &str) {
@@ -450,10 +488,13 @@ impl App {
         *self.doc_dir.lock().unwrap() = self.doc.dir();
     }
 
+    /// Move `p` to the top of the recent list. Saving the same file again (e.g. autosave)
+    /// changes nothing, so the state file isn't rewritten and the list isn't re-sent.
     fn remember(&mut self, p: &Path) {
-        self.state.add_recent(p);
-        self.state.save();
-        self.send_recent();
+        if self.state.add_recent(p) {
+            self.state.save();
+            self.send_recent();
+        }
     }
 
     // ------------------------------------------------------------ startup / exit
@@ -940,7 +981,16 @@ fn serve(
         if let Some(dir) = dir {
             let file = dir.join(percent_decode(rel));
             if let Ok(bytes) = fs::read(&file) {
-                return respond(StatusCode::OK, mime_for(&file), Cow::Owned(bytes));
+                // Pages served from the document's folder (e.g. an HTML document that
+                // embeds itself or a sibling page in an <iframe>) would otherwise share the
+                // app's origin and could reach the app window. Run them sandboxed, like
+                // the preview itself. (Ignored for images, stylesheets, fonts, ...)
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, mime_for(&file))
+                    .header("Content-Security-Policy", "sandbox allow-scripts allow-modals allow-forms")
+                    .body(Cow::Owned(bytes))
+                    .unwrap();
             }
         }
     }
@@ -1022,6 +1072,15 @@ mod tests {
         assert!(h.contains("<h1>Hi</h1>"));
         assert!(h.contains("checkbox"));
         assert!(h.contains("<table>"));
+    }
+
+    /// The UI sends embedded data as markers like "gwb1a2b3c4dz7z"; they must come out
+    /// unchanged, wherever they appear, so the preview can put the data back.
+    #[test]
+    fn blob_markers_survive_rendering() {
+        let m = "gwb1a2b3c4dz7z";
+        let h = render_markdown(&format!("![x]({m})\n\n<img src=\"{m}\">\n\n`{m}`\n\n[l]({m})\n"));
+        assert_eq!(h.matches(m).count(), 4, "{h}");
     }
 
     #[test]
