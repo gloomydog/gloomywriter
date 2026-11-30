@@ -314,7 +314,7 @@ function flush() {
 }
 const ALWAYS_TEXT = new Set(['save', 'saveAs', 'exportHtml', 'exportPdf']);
 // pasteImage may have to save an untitled document first.
-const TEXT_IF_DIRTY = new Set(['new', 'open', 'openPath', 'close', 'pasteImage', 'pasteImageNative']);
+const TEXT_IF_DIRTY = new Set(['new', 'open', 'openPath', 'close', 'pasteImage', 'pasteImageNative', 'dropImages']);
 function cmd(name, extra) {
   flush(); // a pending preview update goes out first; nothing is re-rendered otherwise
   const msg = Object.assign({ t: name }, extra);
@@ -552,6 +552,12 @@ window.App = {
   recent(list) { recentList = list; },
   dropped(path) { cmd('openPath', { path }); },
   insertImage(d) { insertImageLink(d.path); },
+  dragOver(d) { dropCaret(d.x, d.y); },
+  droppedImages(d) {
+    dropPos = editorPosAt(d.x, d.y);
+    cmd('dropImages', { paths: d.paths });
+  },
+  insertImages(d) { insertImageLinks(d.paths); },
   toast(msg) {
     const t = $('#toast'); t.textContent = msg; t.classList.add('show');
     clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 1800);
@@ -1070,6 +1076,30 @@ $('#c-restore').onchange = e => post({ t: 'setRestore', on: e.target.checked });
 function insertImageLink(path) {
   const [a, b] = selRange();
   const out = isHtml() ? '<img src="' + path + '" alt="">' : '![](' + path.replace(/ /g, '%20') + ')';
+  replaceRange(a, b, out, a + out.length);
+}
+/* ---------- dropping image files ---------- */
+// Rust reports the pointer while image files are dragged over the window; the caret follows
+// it, and the images are linked at the drop point (copied into images/ unless they already
+// sit in the document's folder).
+let dropPos = null;
+function editorPosAt(x, y) {
+  if (view === 'preview') return null;
+  const r = E.view.dom.getBoundingClientRect();
+  if (x < r.left || x > r.right || y < r.top || y > r.bottom) return null;
+  return E.view.posAtCoords({ x, y }, false);
+}
+function dropCaret(x, y) {
+  const pos = editorPosAt(x, y);
+  if (pos === null) return;
+  E.setSel(pos, pos, false);
+  E.focus();
+}
+function insertImageLinks(paths) {
+  const link = p => (isHtml() ? '<img src="' + p + '" alt="">' : '![](' + p.replace(/ /g, '%20') + ')');
+  let [a, b] = selRange();
+  if (dropPos !== null) { a = b = Math.min(dropPos, E.length()); dropPos = null; }
+  const out = paths.map(link).join('\n');
   replaceRange(a, b, out, a + out.length);
 }
 E.view.dom.addEventListener('paste', e => {

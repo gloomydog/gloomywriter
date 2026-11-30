@@ -15,7 +15,7 @@ use std::{
 
 use base64::Engine as _;
 use dialogs::SaveChoice;
-use pulldown_cmark::{html, Options, Parser};
+use pulldown_cmark::{html, CodeBlockKind, CowStr, Event as MdEvent, Options, Parser, Tag, TagEnd};
 use serde::Serialize;
 use serde_json::{json, Value};
 use state::{AppState, WindowGeom};
@@ -172,14 +172,39 @@ fn main() -> wry::Result<()> {
                 let _ = ipc_proxy.send_event(UserEvent::Ipc(req.into_body()));
             }
         })
-        .with_drag_drop_handler(move |e| {
-            if let DragDropEvent::Drop { paths, .. } = e {
-                if let Some(p) = paths.into_iter().next() {
-                    let msg = json!({ "t": "droppedRaw", "path": p.to_string_lossy() }).to_string();
-                    let _ = drop_proxy.send_event(UserEvent::Ipc(msg));
+        .with_drag_drop_handler({
+            // While image files are dragged over the window the caret follows the pointer,
+            // showing where they will be inserted.
+            let dragging_images = std::cell::Cell::new(false);
+            move |e| {
+                let send = |msg: Value| {
+                    let _ = drop_proxy.send_event(UserEvent::Ipc(msg.to_string()));
+                };
+                match e {
+                    DragDropEvent::Enter { paths, position: (x, y) } => {
+                        dragging_images.set(paths.iter().any(|p| is_image(p)));
+                        if dragging_images.get() {
+                            send(json!({ "t": "dragOverRaw", "x": x, "y": y }));
+                        }
+                    }
+                    DragDropEvent::Over { position: (x, y) } if dragging_images.get() => {
+                        send(json!({ "t": "dragOverRaw", "x": x, "y": y }));
+                    }
+                    DragDropEvent::Drop { paths, position: (x, y) } => {
+                        dragging_images.set(false);
+                        // Images are inserted where they are dropped; any other file is opened.
+                        let images: Vec<_> = paths.iter().filter(|p| is_image(p)).map(|p| p.to_string_lossy()).collect();
+                        if !images.is_empty() {
+                            send(json!({ "t": "droppedImagesRaw", "paths": images, "x": x, "y": y }));
+                        } else if let Some(p) = paths.first() {
+                            send(json!({ "t": "droppedRaw", "path": p.to_string_lossy() }));
+                        }
+                    }
+                    DragDropEvent::Leave => dragging_images.set(false),
+                    _ => {}
                 }
+                true // never let the webview navigate to a dropped file
             }
-            true // never let the webview navigate to a dropped file
         })
         .with_navigation_handler(|url| url.starts_with(ORIGIN) || url.starts_with("about:"));
 
@@ -327,6 +352,20 @@ impl App {
             }
             // From the drop handler: let the UI attach the current text, then open.
             "droppedRaw" => self.js("dropped", s("path")),
+            // From the drop handler: image files dropped at (x, y) in the window. The UI
+            // attaches the current text (an untitled document may have to be saved first).
+            "dragOverRaw" => self.js("dragOver", json!({ "x": v["x"], "y": v["y"] })),
+            "droppedImagesRaw" => self.js("droppedImages", json!({ "paths": v["paths"], "x": v["x"], "y": v["y"] })),
+            "dropImages" => {
+                let paths: Vec<PathBuf> = v["paths"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|p| p.as_str()).map(PathBuf::from).collect())
+                    .unwrap_or_default();
+                let links: Vec<String> = paths.iter().filter_map(|p| self.link_dropped_image(p)).collect();
+                if !links.is_empty() {
+                    self.js("insertImages", json!({ "paths": links, "x": v["x"], "y": v["y"] }));
+                }
+            }
             "openPath" => {
                 let p = PathBuf::from(s("path"));
                 if self.confirm_discard() {
@@ -349,14 +388,12 @@ impl App {
                     self.error(&format!("Could not export PDF:\n\n{}", s("error")));
                 }
             }
-            "pasteImage" => {
-                match base64::engine::general_purpose::STANDARD.decode(s("data")) {
-                    Ok(bytes) => self.store_image(&bytes, &s("ext")),
-                    Err(_) => self.toast("Could not read the pasted image"),
-                }
-            }
+            "pasteImage" => match base64::engine::general_purpose::STANDARD.decode(s("data")) {
+                Ok(bytes) => self.paste_image(&bytes, &s("ext")),
+                Err(_) => self.toast("Could not read the pasted image"),
+            },
             "pasteImageNative" => match native::clipboard_image_png() {
-                Some(png) => self.store_image(&png, "png"),
+                Some(png) => self.paste_image(&png, "png"),
                 None => self.toast("The clipboard contains no image"),
             },
             "setRestore" => {
@@ -849,52 +886,98 @@ impl App {
 
     // ------------------------------------------------------------ pasted images
 
-    /// Save a pasted image into "images/" next to the document and insert a link to it.
-    fn store_image(&mut self, bytes: &[u8], ext: &str) {
+    fn paste_image(&mut self, bytes: &[u8], ext: &str) {
         let ext = match ext.to_ascii_lowercase().as_str() {
             e @ ("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp") => e.to_owned(),
             _ => "png".to_owned(),
         };
-        if self.doc.path.is_none() {
-            let choice = self.choose(
-                false,
-                "Save the document first?",
-                "Pasted images are stored in an \"images\" folder next to the document.",
-                &["Save…", "Cancel"],
-                0,
-            );
-            if choice != Some(0) || !self.save(true) {
-                return;
+        let stem = self.doc.stem();
+        if let Some(path) = self.store_image(bytes, &stem, &ext) {
+            self.js("insertImage", json!({ "path": path }));
+        }
+    }
+
+    /// Relative link for a dropped image file. Images already inside the document's folder
+    /// are linked where they are; others are copied into "images/" next to the document.
+    fn link_dropped_image(&mut self, src: &Path) -> Option<String> {
+        if self.doc.path.is_none() && !self.ensure_saved_for_images() {
+            return None;
+        }
+        let dir = self.doc.dir()?;
+        if let (Ok(src_abs), Ok(dir_abs)) = (src.canonicalize(), dir.canonicalize()) {
+            if let Ok(rel) = src_abs.strip_prefix(&dir_abs) {
+                let parts: Vec<_> = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+                return Some(parts.join("/"));
             }
         }
-        let Some(dir) = self.doc.dir() else { return };
+        let bytes = match fs::read(src) {
+            Ok(b) => b,
+            Err(e) => {
+                self.error(&format!("Could not read {}:\n\n{e}", src.display()));
+                return None;
+            }
+        };
+        let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = ext_lower(src).unwrap_or_else(|| "png".into());
+        self.store_image(&bytes, &stem, &ext)
+    }
+
+    /// Untitled documents have no folder for images yet: offer to save first.
+    fn ensure_saved_for_images(&mut self) -> bool {
+        let choice = self.choose(
+            false,
+            "Save the document first?",
+            "Inserted images are stored in an \"images\" folder next to the document.",
+            &["Save…", "Cancel"],
+            0,
+        );
+        choice == Some(0) && self.save(true)
+    }
+
+    /// Save image data as "images/<stem>-N.<ext>" next to the document; returns the
+    /// relative path to link to.
+    fn store_image(&mut self, bytes: &[u8], stem: &str, ext: &str) -> Option<String> {
+        if self.doc.path.is_none() && !self.ensure_saved_for_images() {
+            return None;
+        }
+        let dir = self.doc.dir()?;
         let img_dir = dir.join("images");
         if let Err(e) = fs::create_dir_all(&img_dir) {
-            return self.error(&format!("Could not create {}:\n\n{e}", img_dir.display()));
+            self.error(&format!("Could not create {}:\n\n{e}", img_dir.display()));
+            return None;
         }
-        let stem: String = self
-            .doc
-            .stem()
+        let stem: String = stem
             .chars()
             .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
             .collect();
+        let stem = if stem.is_empty() { "image".to_owned() } else { stem };
         let name = (1..)
             .map(|n| format!("{stem}-{n}.{ext}"))
             .find(|n| !img_dir.join(n).exists())
             .unwrap();
         match textio::atomic_write(&img_dir.join(&name), bytes) {
-            Ok(()) => self.js("insertImage", json!({ "path": format!("images/{name}") })),
-            Err(e) => self.error(&format!("Could not save the image:\n\n{e}")),
+            Ok(()) => Some(format!("images/{name}")),
+            Err(e) => {
+                self.error(&format!("Could not save the image:\n\n{e}"));
+                None
+            }
         }
     }
+}
+
+fn is_image(p: &Path) -> bool {
+    matches!(
+        ext_lower(p).as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" | "bmp" | "ico")
+    )
 }
 
 /// WebKitGTK tuning. The defaults are sized for a full web browser.
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android")))]
 mod linux_tuning {
     use webkit2gtk::{
-        CacheModel, MemoryPressureSettings, SettingsExt, WebContextExt, WebViewExt,
-        WebsiteDataManager,
+        CacheModel, InputMethodContextExt, MemoryPressureSettings, SettingsExt, WebContextExt,
+        WebViewExt, WebsiteDataManager,
     };
     use wry::WebViewExtUnix;
 
@@ -924,6 +1007,11 @@ mod linux_tuning {
             s.set_enable_page_cache(false);
             s.set_enable_back_forward_navigation_gestures(false);
         }
+        // wry turns IME preedit off, so text being composed (Japanese, Chinese, Korean, ...)
+        // only appeared after it was committed with Enter. Show it inline as it is typed.
+        if let Some(im) = wv.input_method_context() {
+            im.set_enable_preedit(true);
+        }
     }
 }
 
@@ -932,10 +1020,54 @@ fn render_markdown(src: &str) -> String {
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_HEADING_ATTRIBUTES;
+        | Options::ENABLE_HEADING_ATTRIBUTES
+        | Options::ENABLE_MATH;
     let mut out = String::with_capacity(src.len() + src.len() / 2);
-    html::push_html(&mut out, Parser::new_ext(src, opts));
+    // TeX math: `$...$`, `$$...$$` and ```math fenced blocks become MathML.
+    let mut in_math_block: Option<String> = None;
+    let events = Parser::new_ext(src, opts).filter_map(|ev| match ev {
+        MdEvent::InlineMath(tex) => Some(MdEvent::InlineHtml(tex_to_html(&tex, false).into())),
+        MdEvent::DisplayMath(tex) => Some(MdEvent::InlineHtml(tex_to_html(&tex, true).into())),
+        MdEvent::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref lang))) if is_math_lang(lang) => {
+            in_math_block = Some(String::new());
+            None
+        }
+        MdEvent::Text(ref t) if in_math_block.is_some() => {
+            in_math_block.as_mut().unwrap().push_str(t);
+            None
+        }
+        MdEvent::End(TagEnd::CodeBlock) if in_math_block.is_some() => {
+            let tex = in_math_block.take().unwrap();
+            Some(MdEvent::Html(format!("<p>{}</p>\n", tex_to_html(&tex, true)).into()))
+        }
+        ev => Some(ev),
+    });
+    html::push_html(&mut out, events);
     out
+}
+
+fn is_math_lang(lang: &CowStr) -> bool {
+    matches!(lang.split_whitespace().next(), Some("math" | "latex" | "tex" | "katex"))
+}
+
+/// One TeX formula as MathML. Errors show the source in red, with the message as tooltip,
+/// so a half-typed formula doesn't make the preview jump around.
+fn tex_to_html(tex: &str, block: bool) -> String {
+    use math_core::{LatexToMathML, MathCoreConfig, MathDisplay};
+    use std::sync::LazyLock;
+    static CONV: LazyLock<LatexToMathML> = LazyLock::new(|| {
+        let cfg = MathCoreConfig { ignore_unknown_commands: true, ..Default::default() };
+        LatexToMathML::new(cfg, Vec::new()).expect("no macros")
+    });
+    let display = if block { MathDisplay::Block } else { MathDisplay::Inline };
+    match CONV.convert_with_local_state(tex.trim(), display) {
+        Ok(r) => r.mathml,
+        Err(e) => format!(
+            "<code class=\"math-error\" title=\"{}\">{}</code>",
+            escape_html(&e.to_string()),
+            escape_html(tex)
+        ),
+    }
 }
 
 fn full_document(title: &str, body: &str) -> String {
@@ -1081,6 +1213,16 @@ mod tests {
         let m = "gwb1a2b3c4dz7z";
         let h = render_markdown(&format!("![x]({m})\n\n<img src=\"{m}\">\n\n`{m}`\n\n[l]({m})\n"));
         assert_eq!(h.matches(m).count(), 4, "{h}");
+    }
+
+    #[test]
+    fn math() {
+        let h = render_markdown("Inline $x^2$ and\n\n$$\\frac{a}{b}$$\n\n```math\n\\sqrt{2}\n```\n\nCost $5 and $10.\n");
+        assert_eq!(h.matches("<math").count(), 3, "{h}");
+        assert!(h.contains("display=\"block\""), "{h}");
+        assert!(h.contains("Cost $5 and $10."), "{h}");
+        let e = render_markdown("$\\frac{a}$");
+        assert!(e.contains("math-error"), "{e}");
     }
 
     #[test]

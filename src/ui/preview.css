@@ -56,6 +56,12 @@ body.markdown-body {
 .markdown-body .footnote-definition { font-size: .9em; color: var(--muted); }
 .markdown-body .footnote-definition p { display: inline; }
 .markdown-body sup.footnote-reference a { padding: 0 .1em; }
+.markdown-body math {
+  font-family: "Latin Modern Math", "STIX Two Math", "Cambria Math", "Noto Sans Math", math;
+  font-size: 1.1em;
+}
+.markdown-body math[display="block"] { margin: .6em 0; overflow-x: auto; overflow-y: hidden; }
+.markdown-body .math-error { color: #d1242f; white-space: pre-wrap; }
 @media print {
   body.markdown-body { max-width: none; padding: 0; }
 }

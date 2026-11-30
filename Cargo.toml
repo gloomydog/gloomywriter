@@ -17,6 +17,8 @@ serde = { version = "1", features = ["derive"] }
 encoding_rs = "0.8"
 chardetng = "1"
 base64 = "0.22"
+# TeX math ($...$, $$...$$) -> MathML, rendered natively by the WebView (no JS, works in exports).
+math-core = "0.9"
 
 # Linux/BSD: GTK dialogs on the main thread (same GTK instance tao uses).
 [target.'cfg(not(any(target_os = "windows", target_os = "macos")))'.dependencies]

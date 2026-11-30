@@ -16,6 +16,12 @@
   window size and position are remembered
 - Paste an image (e.g. a screenshot): it is saved as `images/<name>-N.png` next to the
   document and a link is inserted
+- Drag image files onto the editor: the caret follows the pointer and a link is inserted at
+  the drop point (images outside the document's folder are copied into `images/`)
+- TeX math in Markdown: `$...$` inline, `$$...$$` and ` ```math ` blocks for display math,
+  rendered as MathML (by [math-core](https://github.com/tmke8/math-core); no JavaScript, so it
+  also works in exported HTML and PDF)
+- Japanese / Chinese / Korean input: text being composed is shown inline as you type
 - Drag and drop a file onto the window to open it, or pass it on the command line: `gloomywriter notes.md`
 - Relative images and stylesheets next to the open file show up in the preview
 - Editor based on [CodeMirror 6](https://codemirror.net/): syntax highlighting for HTML
