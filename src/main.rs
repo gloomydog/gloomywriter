@@ -1,0 +1,1032 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod dialogs;
+mod native;
+mod state;
+mod textio;
+
+use std::{
+    borrow::Cow,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use base64::Engine as _;
+use dialogs::SaveChoice;
+use pulldown_cmark::{html, Options, Parser};
+use serde_json::{json, Value};
+use state::{AppState, WindowGeom};
+use tao::{
+    dpi::{LogicalPosition, LogicalSize},
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Fullscreen, Window, WindowBuilder},
+};
+use textio::{DiskCheck, DiskState, Eol, Format};
+use wry::{
+    http::{header::CONTENT_TYPE, Request, Response, StatusCode},
+    DragDropEvent, WebView, WebViewBuilder,
+};
+
+pub const APP_NAME: &str = "Gloomywriter";
+const INDEX_HTML: &str = include_str!("ui/index.html");
+const PREVIEW_CSS: &str = include_str!("ui/preview.css");
+/// CodeMirror 6 bundle, built from ui-src/ (`npm install && npm run build`).
+const EDITOR_JS: &str = include_str!("ui/editor.js");
+/// How often the open file is checked for changes made by other programs.
+const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+#[cfg(windows)]
+const ORIGIN: &str = "http://app.localhost";
+#[cfg(not(windows))]
+const ORIGIN: &str = "app://localhost";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Markdown,
+    Html,
+}
+
+impl Mode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Mode::Markdown => "markdown",
+            Mode::Html => "html",
+        }
+    }
+    fn from_str(s: &str) -> Self {
+        if s == "html" { Mode::Html } else { Mode::Markdown }
+    }
+    fn from_path(p: &Path) -> Self {
+        match ext_lower(p).as_deref() {
+            Some("html" | "htm" | "xhtml") => Mode::Html,
+            _ => Mode::Markdown,
+        }
+    }
+}
+
+enum UserEvent {
+    /// A message from the UI (or an internal one in the same JSON format).
+    Ipc(String),
+    /// Periodic timer: check the open file for outside changes.
+    Tick,
+}
+
+struct Doc {
+    /// Latest text known to Rust. The UI sends it along with every command that needs it
+    /// (save, export, preview, ...), not on every keystroke.
+    text: String,
+    path: Option<PathBuf>,
+    dirty: bool,
+    mode: Mode,
+    /// Encoding, BOM and line endings to write back.
+    format: Format,
+    /// What is on disk as of our last read / write.
+    disk: Option<DiskState>,
+}
+
+impl Doc {
+    fn empty(mode: Mode) -> Self {
+        Doc { text: String::new(), path: None, dirty: false, mode, format: Format::default(), disk: None }
+    }
+    fn name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".into())
+    }
+    fn stem(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".into())
+    }
+    fn dir(&self) -> Option<PathBuf> {
+        self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf)
+    }
+}
+
+struct App {
+    window: Window,
+    webview: WebView,
+    proxy: EventLoopProxy<UserEvent>,
+    doc: Doc,
+    doc_dir: Arc<Mutex<Option<PathBuf>>>,
+    state: AppState,
+    startup: Option<PathBuf>,
+    ui_ready: bool,
+    last_title: String,
+    /// A modal dialog is open (don't start another disk check meanwhile).
+    busy: bool,
+    missing_notified: bool,
+}
+
+fn main() -> wry::Result<()> {
+    // Window class / Wayland app id, so the desktop entry (StartupWMClass) matches.
+    // (Not tao's app_id: that makes GTK forward a second instance to the first and exit.)
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    gtk::glib::set_prgname(Some("gloomywriter"));
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    state::migrate_old_dirs();
+    let state = AppState::load();
+
+    let mut wb = WindowBuilder::new()
+        .with_title(APP_NAME)
+        .with_inner_size(LogicalSize::new(1200.0, 780.0))
+        .with_min_inner_size(LogicalSize::new(520.0, 320.0));
+    if let Some(g) = state.window {
+        wb = wb.with_inner_size(LogicalSize::new(g.width.max(520.0), g.height.max(320.0)));
+        if let (Some(x), Some(y)) = (g.x, g.y) {
+            wb = wb.with_position(LogicalPosition::new(x, y));
+        }
+        wb = wb.with_maximized(g.maximized);
+    }
+    let window = wb.build(&event_loop).expect("failed to create window");
+
+    let doc_dir: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+    let proto_dir = doc_dir.clone();
+    let index: &'static str = Box::leak(
+        INDEX_HTML
+            .replace("/*__PREVIEW_CSS__*/", PREVIEW_CSS)
+            .replacen("/*__EDITOR_JS__*/", EDITOR_JS, 1)
+            .into_boxed_str(),
+    );
+
+    let ipc_proxy = event_loop.create_proxy();
+    let drop_proxy = event_loop.create_proxy();
+
+    let builder = WebViewBuilder::new()
+        .with_custom_protocol("app".into(), move |_id, req| serve(&req, index, &proto_dir))
+        .with_url(format!("{ORIGIN}/"))
+        .with_ipc_handler(move |req: Request<String>| {
+            // Only accept messages coming from our own UI page.
+            if req.uri().to_string().starts_with(ORIGIN) {
+                let _ = ipc_proxy.send_event(UserEvent::Ipc(req.into_body()));
+            }
+        })
+        .with_drag_drop_handler(move |e| {
+            if let DragDropEvent::Drop { paths, .. } = e {
+                if let Some(p) = paths.into_iter().next() {
+                    let msg = json!({ "t": "droppedRaw", "path": p.to_string_lossy() }).to_string();
+                    let _ = drop_proxy.send_event(UserEvent::Ipc(msg));
+                }
+            }
+            true // never let the webview navigate to a dropped file
+        })
+        .with_navigation_handler(|url| url.starts_with(ORIGIN) || url.starts_with("about:"));
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android")))]
+    linux_tuning::before_build();
+
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android"))]
+    let webview = builder.build(&window)?;
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android")))]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let wv = builder.build_gtk(window.default_vbox().expect("no gtk vbox"))?;
+        linux_tuning::after_build(&wv);
+        wv
+    };
+
+    // Periodic check for changes made to the open file by other programs.
+    let tick_proxy = event_loop.create_proxy();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(DISK_CHECK_INTERVAL);
+        if tick_proxy.send_event(UserEvent::Tick).is_err() {
+            break;
+        }
+    });
+
+    let mut app = App {
+        window,
+        webview,
+        proxy: event_loop.create_proxy(),
+        doc: Doc::empty(Mode::Markdown),
+        doc_dir,
+        state,
+        startup: std::env::args_os().nth(1).map(PathBuf::from),
+        ui_ready: false,
+        last_title: String::new(),
+        busy: false,
+        missing_notified: false,
+    };
+    app.update_title();
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        let exit = match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                // Ask the UI for the latest text first; it answers with {"t":"close"}.
+                !app.ui_ready || app.webview.evaluate_script("App.requestClose()").is_err()
+            }
+            Event::WindowEvent { event: WindowEvent::Focused(true), .. } | Event::UserEvent(UserEvent::Tick) => {
+                app.check_disk();
+                false
+            }
+            Event::UserEvent(UserEvent::Ipc(msg)) => app.handle(&msg),
+            _ => false,
+        };
+        if exit {
+            app.on_exit();
+            *control_flow = ControlFlow::Exit;
+        }
+    });
+}
+
+impl App {
+    /// Returns true when the application should exit.
+    fn handle(&mut self, msg: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(msg) else { return false };
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_owned();
+        // Commands that need the document carry its current text.
+        if let Some(t) = v["text"].as_str() {
+            self.doc.text = t.to_owned();
+        }
+        match v["t"].as_str().unwrap_or("") {
+            "ready" => {
+                self.ui_ready = true;
+                self.js("prefs", json!({ "restore": self.state.restore_last }));
+                self.send_recent();
+                self.startup_document();
+            }
+            "dirty" => {
+                self.doc.dirty = true;
+                self.update_title();
+            }
+            "edit" => {
+                self.doc.dirty = true;
+                self.update_title();
+                if v["render"].as_bool().unwrap_or(false) {
+                    self.send_preview();
+                }
+            }
+            "render" => self.send_preview(),
+            // Periodic copy of unsaved work for crash recovery.
+            "snapshot" => {
+                if self.doc.dirty {
+                    state::write_recovery(self.doc.path.as_deref(), self.doc.mode.as_str(), &self.doc.text);
+                }
+            }
+            "mode" => {
+                self.doc.mode = Mode::from_str(&s("mode"));
+                self.send_status();
+                self.send_preview();
+            }
+            "setFormat" => {
+                if let Some(f) = v["encoding"].as_str().and_then(|l| self.doc.format.with_encoding_label(l)) {
+                    self.doc.format = f;
+                }
+                if let Some(e) = v["eol"].as_str().and_then(Eol::from_label) {
+                    self.doc.format.eol = e;
+                }
+                self.doc.dirty = true;
+                self.send_status();
+                self.update_title();
+            }
+            "new" => {
+                if self.confirm_discard() {
+                    self.doc = Doc::empty(self.doc.mode);
+                    self.set_doc_dir();
+                    self.send_load(false);
+                }
+            }
+            "open" => {
+                if self.confirm_discard() {
+                    let picked = dialogs::pick_file(
+                        &self.window,
+                        "Open",
+                        &[
+                            ("Markdown / HTML", &["md", "markdown", "mdown", "txt", "html", "htm"]),
+                            ("Markdown", &["md", "markdown", "mdown"]),
+                            ("HTML", &["html", "htm"]),
+                            ("All files", &["*"]),
+                        ],
+                    );
+                    if let Some(p) = picked {
+                        self.open_path(p);
+                    }
+                }
+            }
+            // From the drop handler: let the UI attach the current text, then open.
+            "droppedRaw" => self.js("dropped", Value::String(s("path"))),
+            "openPath" => {
+                let p = PathBuf::from(s("path"));
+                if self.confirm_discard() {
+                    self.open_path(p);
+                }
+            }
+            "save" => {
+                // Autosave sends {"quiet": true}: no toast, never shows dialogs.
+                self.save_doc(false, v["quiet"].as_bool().unwrap_or(false));
+            }
+            "saveAs" => {
+                self.save(true);
+            }
+            "exportHtml" => self.export_html(),
+            "exportPdf" => self.export_pdf(),
+            "pdfDone" => {
+                if v["ok"].as_bool().unwrap_or(false) {
+                    self.toast(&format!("Exported {}", s("path")));
+                } else {
+                    self.error(&format!("Could not export PDF:\n\n{}", s("error")));
+                }
+            }
+            "pasteImage" => {
+                match base64::engine::general_purpose::STANDARD.decode(s("data")) {
+                    Ok(bytes) => self.store_image(&bytes, &s("ext")),
+                    Err(_) => self.toast("Could not read the pasted image"),
+                }
+            }
+            "pasteImageNative" => match native::clipboard_image_png() {
+                Some(png) => self.store_image(&png, "png"),
+                None => self.toast("The clipboard contains no image"),
+            },
+            "setRestore" => {
+                self.state.restore_last = v["on"].as_bool().unwrap_or(true);
+                self.state.save();
+            }
+            "clearRecent" => {
+                self.state.recent.clear();
+                self.state.save();
+                self.send_recent();
+            }
+            "openUrl" => open_external(&s("url")),
+            "fullscreen" => {
+                let fs = self.window.fullscreen().is_some();
+                self.window.set_fullscreen((!fs).then_some(Fullscreen::Borderless(None)));
+            }
+            "close" => return self.confirm_discard(),
+            _ => {}
+        }
+        false
+    }
+
+    // ------------------------------------------------------------ UI plumbing
+
+    fn js(&self, func: &str, arg: Value) {
+        let _ = self.webview.evaluate_script(&format!("App.{func}({arg})"));
+    }
+
+    fn send_load(&mut self, keep_view: bool) {
+        self.js(
+            "load",
+            json!({
+                "text": self.doc.text, "mode": self.doc.mode.as_str(), "name": self.doc.name(),
+                "dirty": self.doc.dirty, "keepView": keep_view,
+            }),
+        );
+        self.send_status();
+        self.send_preview();
+        self.update_title();
+    }
+
+    fn send_status(&self) {
+        self.js(
+            "status",
+            json!({
+                "name": self.doc.name(),
+                "dirty": self.doc.dirty,
+                "mode": self.doc.mode.as_str(),
+                "path": self.doc.path.as_ref().map(|p| p.to_string_lossy()),
+                "encoding": self.doc.format.label(),
+                "eol": self.doc.format.eol.label(),
+            }),
+        );
+    }
+
+    fn send_recent(&self) {
+        let list: Vec<Value> = self
+            .state
+            .recent
+            .iter()
+            .map(|p| {
+                json!({
+                    "path": p.to_string_lossy(),
+                    "name": p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    "dir": p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+                    "exists": p.is_file(),
+                })
+            })
+            .collect();
+        self.js("recent", Value::Array(list));
+    }
+
+    fn send_preview(&self) {
+        if self.doc.mode == Mode::Markdown {
+            self.js("preview", Value::String(render_markdown(&self.doc.text)));
+        }
+    }
+
+    fn toast(&self, msg: &str) {
+        self.js("toast", Value::String(msg.into()));
+    }
+
+    fn error(&self, msg: &str) {
+        dialogs::error(&self.window, msg);
+    }
+
+    fn choose(&mut self, warning: bool, message: &str, detail: &str, buttons: &[&str], default: usize) -> Option<usize> {
+        self.busy = true;
+        let r = dialogs::choose(&self.window, warning, message, detail, buttons, default);
+        self.busy = false;
+        r
+    }
+
+    fn update_title(&mut self) {
+        let t = format!("{}{} — {APP_NAME}", if self.doc.dirty { "● " } else { "" }, self.doc.name());
+        if t != self.last_title {
+            self.window.set_title(&t);
+            self.last_title = t;
+        }
+    }
+
+    fn set_doc_dir(&self) {
+        *self.doc_dir.lock().unwrap() = self.doc.dir();
+    }
+
+    fn remember(&mut self, p: &Path) {
+        self.state.add_recent(p);
+        self.state.save();
+        self.send_recent();
+    }
+
+    // ------------------------------------------------------------ startup / exit
+
+    /// Command-line file, else unsaved work from a crashed session, else the last file.
+    fn startup_document(&mut self) {
+        if let Some(p) = self.startup.take() {
+            return self.open_path(p);
+        }
+        for (file, rec) in state::orphaned_recoveries() {
+            let name = rec
+                .path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Untitled".into());
+            let choice = self.choose(
+                true,
+                &format!("Recover unsaved changes to \"{name}\"?"),
+                &format!(
+                    "{APP_NAME} was closed unexpectedly {} with unsaved changes.",
+                    state::age_label(rec.time)
+                ),
+                &["Recover", "Discard"],
+                0,
+            );
+            let _ = fs::remove_file(&file);
+            if choice == Some(0) {
+                self.recover(rec);
+                return;
+            }
+        }
+        if self.state.restore_last {
+            if let Some(last) = self.state.last.clone().filter(|p| p.is_file()) {
+                return self.open_path(last);
+            }
+        }
+        self.send_load(false);
+    }
+
+    fn recover(&mut self, rec: state::Recovery) {
+        // Keep the original file's encoding / line endings and its disk state, so a later
+        // outside change is still noticed.
+        let (format, disk) = match rec.path.as_ref().and_then(|p| fs::read(p).ok().map(|b| (p, b))) {
+            Some((p, bytes)) => (textio::decode(&bytes).format, Some(DiskState::of(p, &bytes))),
+            None => (Format::default(), None),
+        };
+        self.doc = Doc {
+            text: rec.text,
+            path: rec.path,
+            dirty: true,
+            mode: Mode::from_str(&rec.mode),
+            format,
+            disk,
+        };
+        state::write_recovery(self.doc.path.as_deref(), self.doc.mode.as_str(), &self.doc.text);
+        self.set_doc_dir();
+        self.send_load(false);
+        self.toast("Recovered unsaved changes — save to keep them");
+    }
+
+    fn on_exit(&mut self) {
+        let scale = self.window.scale_factor();
+        let maximized = self.window.is_maximized();
+        let size: LogicalSize<f64> = self.window.inner_size().to_logical(scale);
+        let pos: Option<LogicalPosition<i32>> = self.window.outer_position().ok().map(|p| p.to_logical(scale));
+        let prev = self.state.window;
+        self.state.window = Some(if maximized {
+            // Keep the restored size from before; just remember the maximized state.
+            WindowGeom { maximized: true, ..prev.unwrap_or(WindowGeom { width: 1200.0, height: 780.0, x: None, y: None, maximized: true }) }
+        } else {
+            WindowGeom { width: size.width, height: size.height, x: pos.map(|p| p.x), y: pos.map(|p| p.y), maximized: false }
+        });
+        if let Some(p) = &self.doc.path {
+            self.state.last = Some(p.clone());
+        }
+        self.state.save();
+        // Reaching exit means the user saved or chose to discard.
+        state::clear_recovery();
+    }
+
+    // ------------------------------------------------------------ open / save
+
+    fn open_path(&mut self, path: PathBuf) {
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let d = textio::decode(&bytes);
+                let path = fs::canonicalize(&path).unwrap_or(path);
+                state::clear_recovery();
+                self.doc = Doc {
+                    text: d.text,
+                    disk: Some(DiskState::of(&path, &bytes)),
+                    mode: Mode::from_path(&path),
+                    path: Some(path.clone()),
+                    dirty: false,
+                    format: d.format,
+                };
+                self.missing_notified = false;
+                self.set_doc_dir();
+                self.send_load(false);
+                self.remember(&path);
+                if d.lossy {
+                    self.choose(
+                        true,
+                        &format!("\"{}\" contains bytes that are not valid {}.", self.doc.name(), d.format.encoding.name()),
+                        "They are shown as \u{FFFD} and would be saved that way. \
+                         If the text looks wrong, close the file without saving.",
+                        &["OK"],
+                        0,
+                    );
+                }
+            }
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    self.state.recent.retain(|p| *p != path);
+                    self.state.save();
+                    self.send_recent();
+                }
+                self.error(&format!("Could not open file:\n{}\n\n{e}", path.display()));
+            }
+        }
+    }
+
+    /// Re-read the file after another program changed it.
+    fn reload_from_disk(&mut self) {
+        let Some(path) = self.doc.path.clone() else { return };
+        let Ok(bytes) = fs::read(&path) else { return };
+        let d = textio::decode(&bytes);
+        self.doc.text = d.text;
+        self.doc.format = d.format;
+        self.doc.disk = Some(DiskState::of(&path, &bytes));
+        self.doc.dirty = false;
+        state::clear_recovery();
+        self.send_load(true);
+    }
+
+    /// Notice outside changes to the open file (on focus and every few seconds).
+    fn check_disk(&mut self) {
+        if !self.ui_ready || self.busy {
+            return;
+        }
+        let (Some(path), Some(disk)) = (self.doc.path.clone(), self.doc.disk.as_mut()) else { return };
+        match textio::check(&path, disk) {
+            DiskCheck::Unchanged => self.missing_notified = false,
+            DiskCheck::Missing => {
+                if !self.missing_notified {
+                    self.missing_notified = true;
+                    self.toast(&format!("\"{}\" was moved or deleted — save to write it again", self.doc.name()));
+                }
+            }
+            DiskCheck::Changed if !self.doc.dirty => {
+                self.reload_from_disk();
+                self.toast(&format!("Reloaded \"{}\" — it was changed by another program", self.doc.name()));
+            }
+            DiskCheck::Changed => {
+                let choice = self.choose(
+                    true,
+                    &format!("\"{}\" was changed by another program.", self.doc.name()),
+                    "Reload it and lose your unsaved changes, or keep your version? \
+                     Keeping your version replaces the other changes when you save.",
+                    &["Keep My Version", "Reload"],
+                    0,
+                );
+                if choice == Some(1) {
+                    self.reload_from_disk();
+                } else if let Ok(bytes) = fs::read(&path) {
+                    // Accept the new disk state as known, so we don't ask again.
+                    self.doc.disk = Some(DiskState::of(&path, &bytes));
+                }
+            }
+        }
+    }
+
+    /// Returns true if it is OK to discard the current document.
+    fn confirm_discard(&mut self) -> bool {
+        if !self.doc.dirty {
+            return true;
+        }
+        self.busy = true;
+        let choice = dialogs::confirm_save(&self.window, &self.doc.name());
+        self.busy = false;
+        match choice {
+            SaveChoice::Save => self.save(false),
+            SaveChoice::Discard => {
+                state::clear_recovery();
+                true
+            }
+            SaveChoice::Cancel => false,
+        }
+    }
+
+    fn save(&mut self, save_as: bool) -> bool {
+        self.save_doc(save_as, false)
+    }
+
+    /// Returns true when the document was written. `quiet` (autosave): no toast and no
+    /// dialogs; anything that needs a decision skips the save instead.
+    fn save_doc(&mut self, save_as: bool, quiet: bool) -> bool {
+        let same_file = !save_as && self.doc.path.is_some();
+        let target = if same_file {
+            self.doc.path.clone()
+        } else {
+            if quiet {
+                return false;
+            }
+            let stem = self.doc.stem();
+            let md: dialogs::Filter = ("Markdown", &["md", "markdown"]);
+            let html: dialogs::Filter = ("HTML", &["html", "htm"]);
+            let all: dialogs::Filter = ("All files", &["*"]);
+            let (name, filters) = match self.doc.mode {
+                Mode::Markdown => (format!("{stem}.md"), [md, html, all]),
+                Mode::Html => (format!("{stem}.html"), [html, md, all]),
+            };
+            let dir = self.doc.dir();
+            self.busy = true;
+            let p = dialogs::save_file(&self.window, "Save As", &name, dir.as_deref(), &filters);
+            self.busy = false;
+            p
+        };
+        let Some(path) = target else { return false };
+
+        // Never silently overwrite changes made by another program.
+        if same_file {
+            if let Some(disk) = self.doc.disk.as_mut() {
+                if let DiskCheck::Changed = textio::check(&path, disk) {
+                    if quiet {
+                        self.toast("Autosave skipped: the file was changed by another program");
+                        return false;
+                    }
+                    let choice = self.choose(
+                        true,
+                        &format!("\"{}\" was changed by another program since it was opened.", self.doc.name()),
+                        "Overwrite it with your version?",
+                        &["Overwrite", "Cancel"],
+                        1,
+                    );
+                    if choice != Some(0) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        // Keep the file's encoding; offer UTF-8 if some characters can't be represented.
+        let bytes = match textio::encode(&self.doc.text, &self.doc.format) {
+            Ok(b) => b,
+            Err(n) => {
+                if quiet {
+                    self.toast(&format!("Autosave skipped: {n} character(s) can't be saved as {}", self.doc.format.encoding.name()));
+                    return false;
+                }
+                let choice = self.choose(
+                    true,
+                    &format!("{n} character(s) can't be saved as {}.", self.doc.format.encoding.name()),
+                    "Save the file as UTF-8 instead? Otherwise nothing is written.",
+                    &["Save as UTF-8", "Cancel"],
+                    0,
+                );
+                if choice != Some(0) {
+                    return false;
+                }
+                self.doc.format = Format { encoding: encoding_rs::UTF_8, bom: false, eol: self.doc.format.eol };
+                match textio::encode(&self.doc.text, &self.doc.format) {
+                    Ok(b) => b,
+                    Err(_) => return false,
+                }
+            }
+        };
+
+        match textio::atomic_write(&path, &bytes) {
+            Ok(()) => {
+                let path = fs::canonicalize(&path).unwrap_or(path);
+                self.doc.disk = Some(DiskState::of(&path, &bytes));
+                self.doc.path = Some(path.clone());
+                self.doc.dirty = false;
+                self.missing_notified = false;
+                state::clear_recovery();
+                self.set_doc_dir();
+                self.send_status();
+                self.update_title();
+                self.remember(&path);
+                if !quiet {
+                    self.toast("Saved");
+                }
+                true
+            }
+            Err(e) => {
+                if quiet {
+                    self.toast(&format!("Autosave failed: {e}"));
+                } else {
+                    self.error(&format!("Could not save file:\n{}\n\n{e}\n\nThe file on disk was not changed.", path.display()));
+                }
+                false
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ export
+
+    fn ask_export_path(&mut self, title: &str, ext: &str, filter: dialogs::Filter) -> Option<PathBuf> {
+        let dir = self.doc.dir();
+        self.busy = true;
+        let p = dialogs::save_file(
+            &self.window,
+            title,
+            &format!("{}.{ext}", self.doc.stem()),
+            dir.as_deref(),
+            &[filter, ("All files", &["*"])],
+        );
+        self.busy = false;
+        p
+    }
+
+    fn export_html(&mut self) {
+        let Some(path) = self.ask_export_path("Export HTML", "html", ("HTML", &["html", "htm"])) else { return };
+        let bytes = match self.doc.mode {
+            // HTML documents keep their own encoding (their <meta charset> refers to it).
+            Mode::Html => textio::encode(&self.doc.text, &self.doc.format).unwrap_or_else(|_| self.doc.text.clone().into_bytes()),
+            Mode::Markdown => full_document(&self.doc.stem(), &render_markdown(&self.doc.text)).into_bytes(),
+        };
+        match textio::atomic_write(&path, &bytes) {
+            Ok(()) => self.toast(&format!("Exported {}", path.display())),
+            Err(e) => self.error(&format!("Could not export:\n{}\n\n{e}", path.display())),
+        }
+    }
+
+    fn export_pdf(&mut self) {
+        let Some(path) = self.ask_export_path("Export PDF", "pdf", ("PDF", &["pdf"])) else { return };
+        let html = match self.doc.mode {
+            Mode::Html => self.doc.text.clone(),
+            Mode::Markdown => full_document(&self.doc.stem(), &render_markdown(&self.doc.text)),
+        };
+        let base_dir = self.doc.dir().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+        let base = format!("{}/", native::file_uri(&base_dir).trim_end_matches('/'));
+        self.toast("Exporting PDF…");
+        let proxy = self.proxy.clone();
+        let shown = path.display().to_string();
+        native::export_pdf(
+            &self.webview,
+            &html,
+            &base,
+            &path,
+            Box::new(move |r| {
+                let msg = match r {
+                    Ok(()) => json!({ "t": "pdfDone", "ok": true, "path": shown }),
+                    Err(e) => json!({ "t": "pdfDone", "ok": false, "error": e }),
+                };
+                let _ = proxy.send_event(UserEvent::Ipc(msg.to_string()));
+            }),
+        );
+    }
+
+    // ------------------------------------------------------------ pasted images
+
+    /// Save a pasted image into "images/" next to the document and insert a link to it.
+    fn store_image(&mut self, bytes: &[u8], ext: &str) {
+        let ext = match ext.to_ascii_lowercase().as_str() {
+            e @ ("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp") => e.to_owned(),
+            _ => "png".to_owned(),
+        };
+        if self.doc.path.is_none() {
+            let choice = self.choose(
+                false,
+                "Save the document first?",
+                "Pasted images are stored in an \"images\" folder next to the document.",
+                &["Save…", "Cancel"],
+                0,
+            );
+            if choice != Some(0) || !self.save(true) {
+                return;
+            }
+        }
+        let Some(dir) = self.doc.dir() else { return };
+        let img_dir = dir.join("images");
+        if let Err(e) = fs::create_dir_all(&img_dir) {
+            return self.error(&format!("Could not create {}:\n\n{e}", img_dir.display()));
+        }
+        let stem: String = self
+            .doc
+            .stem()
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .collect();
+        let name = (1..)
+            .map(|n| format!("{stem}-{n}.{ext}"))
+            .find(|n| !img_dir.join(n).exists())
+            .unwrap();
+        match textio::atomic_write(&img_dir.join(&name), bytes) {
+            Ok(()) => self.js("insertImage", json!({ "path": format!("images/{name}") })),
+            Err(e) => self.error(&format!("Could not save the image:\n\n{e}")),
+        }
+    }
+}
+
+/// WebKitGTK tuning. The defaults are sized for a full web browser.
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android")))]
+mod linux_tuning {
+    use webkit2gtk::{
+        CacheModel, MemoryPressureSettings, SettingsExt, WebContextExt, WebViewExt,
+        WebsiteDataManager,
+    };
+    use wry::WebViewExtUnix;
+
+    /// Must run before the web process is spawned.
+    ///
+    /// Without a limit WebKit sizes its caches and garbage collection for the whole machine
+    /// and lets old preview documents / JS garbage pile up. The thresholds sit above the
+    /// normal working set (~250 MB): a limit at or below it (tried earlier: 256 MB with a
+    /// 128 MB strict threshold) kept WebKit purging continuously and made the UI stutter.
+    pub fn before_build() {
+        let mut mps = MemoryPressureSettings::new();
+        mps.set_memory_limit(512); // MB
+        // Order matters: WebKit requires conservative < strict at every step, and the
+        // default strict threshold is 0.5, so raise strict first.
+        mps.set_strict_threshold(0.75); //      > 384 MB: purge aggressively
+        mps.set_conservative_threshold(0.5); // > 256 MB: drop caches, collect garbage
+        WebsiteDataManager::set_memory_pressure_settings(&mut mps);
+    }
+
+    pub fn after_build(webview: &wry::WebView) {
+        let wv = webview.webview();
+        if let Some(ctx) = wv.context() {
+            // Single-document viewer: smallest in-memory caches, no page cache.
+            ctx.set_cache_model(CacheModel::DocumentViewer);
+        }
+        if let Some(s) = WebViewExt::settings(&wv) {
+            s.set_enable_page_cache(false);
+            s.set_enable_back_forward_navigation_gestures(false);
+        }
+    }
+}
+
+fn render_markdown(src: &str) -> String {
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_HEADING_ATTRIBUTES;
+    let mut out = String::with_capacity(src.len() + src.len() / 2);
+    html::push_html(&mut out, Parser::new_ext(src, opts));
+    out
+}
+
+fn full_document(title: &str, body: &str) -> String {
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>{}</title>\n<style>\n{PREVIEW_CSS}\n</style>\n</head>\n\
+         <body class=\"markdown-body\">\n{body}</body>\n</html>\n",
+        escape_html(title)
+    )
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn open_external(url: &str) {
+    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) {
+        return;
+    }
+    #[cfg(windows)]
+    let cmd = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let cmd = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let cmd = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = cmd;
+}
+
+/// Custom protocol: `/` serves the UI, `/doc/<rel>` serves files next to the open document
+/// (so relative images / stylesheets work in the preview).
+fn serve(
+    req: &Request<Vec<u8>>,
+    index: &'static str,
+    doc_dir: &Mutex<Option<PathBuf>>,
+) -> Response<Cow<'static, [u8]>> {
+    let path = req.uri().path();
+    if path == "/" || path == "/index.html" {
+        return respond(StatusCode::OK, "text/html; charset=utf-8", Cow::Borrowed(index.as_bytes()));
+    }
+    if let Some(rel) = path.strip_prefix("/doc/") {
+        let dir = doc_dir.lock().unwrap().clone();
+        if let Some(dir) = dir {
+            let file = dir.join(percent_decode(rel));
+            if let Ok(bytes) = fs::read(&file) {
+                return respond(StatusCode::OK, mime_for(&file), Cow::Owned(bytes));
+            }
+        }
+    }
+    respond(StatusCode::NOT_FOUND, "text/plain", Cow::Borrowed(b"Not found"))
+}
+
+fn respond(status: StatusCode, mime: &str, body: Cow<'static, [u8]>) -> Response<Cow<'static, [u8]>> {
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, mime)
+        .body(body)
+        .unwrap()
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn ext_lower(p: &Path) -> Option<String> {
+    p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase())
+}
+
+fn mime_for(p: &Path) -> &'static str {
+    match ext_lower(p).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("avif") => "image/avif",
+        Some("svg") => "image/svg+xml",
+        Some("ico") => "image/x-icon",
+        Some("bmp") => "image/bmp",
+        Some("css") => "text/css",
+        Some("js" | "mjs") => "text/javascript",
+        Some("json") => "application/json",
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("md" | "txt") => "text/plain; charset=utf-8",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mp3") => "audio/mpeg",
+        Some("ogg") => "audio/ogg",
+        Some("wav") => "audio/wav",
+        Some("pdf") => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode() {
+        assert_eq!(percent_decode("a%20b.png"), "a b.png");
+        assert_eq!(percent_decode("%E7%94%BB%E5%83%8F.png"), "画像.png");
+        assert_eq!(percent_decode("bad%2"), "bad%2");
+        assert_eq!(percent_decode("x%"), "x%");
+    }
+
+    #[test]
+    fn markdown() {
+        let h = render_markdown("# Hi\n\n- [x] done\n\n|a|b|\n|-|-|\n|1|2|\n");
+        assert!(h.contains("<h1>Hi</h1>"));
+        assert!(h.contains("checkbox"));
+        assert!(h.contains("<table>"));
+    }
+
+    #[test]
+    fn modes() {
+        assert!(Mode::from_path(Path::new("a.HTML")) == Mode::Html);
+        assert!(Mode::from_path(Path::new("a.md")) == Mode::Markdown);
+    }
+}

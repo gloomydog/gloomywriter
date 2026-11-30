@@ -1,0 +1,42 @@
+[package]
+name = "gloomywriter"
+version = "0.4.0"
+edition = "2021"
+description = "Lightweight live Markdown / HTML editor with side-by-side preview"
+license = "MIT"
+readme = "README.md"
+keywords = ["markdown", "html", "editor", "preview", "webview"]
+categories = ["text-editors", "gui"]
+
+[dependencies]
+wry = "0.58"
+tao = "0.38"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+encoding_rs = "0.8"
+chardetng = "1"
+base64 = "0.22"
+
+# Linux/BSD: GTK dialogs on the main thread (same GTK instance tao uses).
+[target.'cfg(not(any(target_os = "windows", target_os = "macos")))'.dependencies]
+gtk = "0.19"
+webkit2gtk = { version = "3", features = ["v2_40"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+rfd = "0.18"
+
+# Everyday builds: `cargo build --release` (no LTO, parallel codegen -> fast rebuilds).
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 16
+panic = "abort"
+strip = true
+
+# Smallest / fastest binary for packaging: `cargo build --profile dist`
+# (output: target/dist/gloomywriter). Slow to build: whole-program LTO on one thread.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

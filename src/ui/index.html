@@ -1,0 +1,1175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Gloomywriter</title>
+<style id="preview-css" media="not all">/*__PREVIEW_CSS__*/</style>
+<style>
+:root {
+  --bg: #ffffff; --panel: #f6f7f9; --fg: #1f2328; --muted: #6b7280; --border: #dde1e6;
+  --accent: #2563eb; --hover: #e9ecf0; --active: #dbe4ff; --ed-bg: #ffffff; --sel: #c7d7fe;
+  --hl-tag: #116329; --hl-attr: #0550ae; --hl-str: #0a3069; --hl-punc: #6e7781; --hl-comment: #6e7781;
+  --hl-meta: #8250df; --hl-kw: #cf222e; --hl-num: #0550ae; --hl-prop: #0550ae; --hl-fn: #8250df;
+  --hl-heading: #0550ae; --hl-link: #0969da; --hl-code: #953800; --hl-quote: #57606a; --hl-match: #d0e4ff;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #0d1117; --panel: #161b22; --fg: #e6edf3; --muted: #8b949e; --border: #30363d;
+  --accent: #4493f8; --hover: #21262d; --active: #1f3a66; --ed-bg: #0d1117; --sel: #264f78;
+  --hl-tag: #7ee787; --hl-attr: #79c0ff; --hl-str: #a5d6ff; --hl-punc: #8b949e; --hl-comment: #8b949e;
+  --hl-meta: #d2a8ff; --hl-kw: #ff7b72; --hl-num: #79c0ff; --hl-prop: #79c0ff; --hl-fn: #d2a8ff;
+  --hl-heading: #79c0ff; --hl-link: #58a6ff; --hl-code: #ffa657; --hl-quote: #8b949e; --hl-match: #2d4a6e;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex; flex-direction: column; background: var(--bg); color: var(--fg);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", "Noto Sans", Cantarell, sans-serif;
+  overflow: hidden; user-select: none;
+}
+button, select, input { font: inherit; color: inherit; }
+
+/* toolbar */
+#toolbar {
+  display: flex; align-items: center; gap: 2px; padding: 4px 6px; flex-wrap: wrap;
+  background: var(--panel); border-bottom: 1px solid var(--border);
+}
+.btn {
+  border: 1px solid transparent; background: transparent; padding: 4px 9px; border-radius: 5px;
+  cursor: pointer; white-space: nowrap;
+}
+.btn:hover { background: var(--hover); }
+.btn.on { background: var(--active); border-color: var(--border); }
+.sep { width: 1px; height: 18px; background: var(--border); margin: 0 6px; }
+.group { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.group .btn { border-radius: 0; border: 0; }
+.group .btn + .btn { border-left: 1px solid var(--border); }
+.spacer { flex: 1; }
+label.chk { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; cursor: pointer; }
+
+/* find bar */
+#findbar {
+  display: none; align-items: center; gap: 6px; padding: 4px 8px;
+  background: var(--panel); border-bottom: 1px solid var(--border);
+}
+#findbar.show { display: flex; }
+#findbar input[type=text] {
+  width: 220px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg);
+}
+#findcount { color: var(--muted); min-width: 70px; }
+
+/* main */
+#main { flex: 1; display: flex; min-height: 0; }
+#work { flex: 1; display: flex; min-width: 0; position: relative; }
+#fmtbar {
+  display: flex; align-items: center; gap: 1px; padding: 2px 6px; flex-wrap: wrap;
+  background: var(--panel); border-bottom: 1px solid var(--border);
+}
+#fmtbar .btn { padding: 2px 7px; font-size: 12px; }
+#fmtbar .sep { height: 14px; margin: 0 4px; }
+body.no-fmt #fmtbar { display: none; }
+#outline {
+  display: none; flex: 0 0 220px; overflow: auto; padding: 8px 0;
+  background: var(--panel); border-right: 1px solid var(--border);
+}
+body.show-outline #outline { display: block; }
+.ol-item {
+  padding: 3px 10px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  border-left: 2px solid transparent;
+}
+.ol-item:hover { background: var(--hover); }
+.ol-item.cur { border-left-color: var(--accent); background: var(--hover); }
+.ol-item.lv1 { font-weight: 600; }
+.ol-empty { padding: 6px 12px; color: var(--muted); }
+#opts {
+  display: none; position: fixed; z-index: 20; min-width: 200px; padding: 6px 0;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.25);
+}
+#opts.show { display: block; }
+.menu {
+  display: none; position: fixed; z-index: 20; min-width: 220px; max-width: 520px; padding: 4px 0;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.25); max-height: 70vh; overflow: auto;
+}
+.menu.show { display: block; }
+.menu .mi { padding: 5px 14px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu .mi:hover { background: var(--hover); }
+.menu .mi small { color: var(--muted); margin-left: 8px; }
+.menu .mi.missing { color: var(--muted); text-decoration: line-through; }
+.menu .mi.cur { font-weight: 600; }
+.menu .sepline { height: 1px; background: var(--border); margin: 4px 0; }
+.menu .empty { padding: 6px 14px; color: var(--muted); }
+.stbtn {
+  border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 5px; font: inherit;
+  border-radius: 4px;
+}
+.stbtn:hover { background: var(--hover); color: var(--fg); }
+#opts label { display: flex; align-items: center; gap: 8px; padding: 5px 14px; cursor: pointer; }
+#opts label:hover { background: var(--hover); }
+#ghost {
+  display: none; position: absolute; top: 0; bottom: 0; left: 0; width: 3px;
+  background: var(--accent); z-index: 5; pointer-events: none; will-change: transform;
+}
+#main.dragging #ghost { display: block; }
+#main.dragging { cursor: col-resize; }
+#edpane { flex: 0 0 50%; min-width: 0; display: flex; }
+#editor {
+  flex: 1; min-width: 0; min-height: 0; background: var(--ed-bg); color: var(--fg); user-select: text;
+  font-family: ui-monospace, "JetBrains Mono", "Cascadia Code", "Fira Code", Menlo, Consolas,
+               "DejaVu Sans Mono", "Noto Sans Mono CJK JP", monospace;
+}
+#editor .cm-editor { font-size: 14px; }
+#editor .cm-selectionBackground, #editor .cm-content ::selection { background: var(--sel) !important; }
+#status .zoom { display: inline-flex; align-items: center; gap: 2px; }
+#status .zoom button {
+  border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 5px; font: inherit;
+  border-radius: 4px;
+}
+#status .zoom button:hover { background: var(--hover); color: var(--fg); }
+#divider { flex: 0 0 5px; cursor: col-resize; background: var(--border); }
+#divider:hover, #divider.drag { background: var(--accent); }
+#pvpane { flex: 1; min-width: 0; display: flex; position: relative; }
+#preview { flex: 1; border: 0; width: 100%; height: 100%; background: var(--bg); }
+#main.dragging iframe { pointer-events: none; }
+
+body.v-editor #divider, body.v-editor #pvpane { display: none; }
+body.v-editor #edpane { flex: 1 1 auto; }
+body.v-preview #divider, body.v-preview #edpane { display: none; }
+
+/* status */
+#status {
+  display: flex; gap: 14px; padding: 3px 10px; color: var(--muted);
+  background: var(--panel); border-top: 1px solid var(--border); white-space: nowrap;
+}
+#st-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis; }
+#st-dirty { color: var(--accent); }
+
+#toast {
+  position: fixed; left: 50%; bottom: 36px; transform: translateX(-50%);
+  padding: 6px 14px; border-radius: 6px; background: var(--fg); color: var(--bg);
+  opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 80vw;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#toast.show { opacity: .92; }
+</style>
+</head>
+<body class="v-split">
+<div id="toolbar">
+  <button class="btn" data-cmd="new" title="New (Ctrl+N)">New</button>
+  <button class="btn" data-cmd="open" title="Open / Import (Ctrl+O)">Open</button>
+  <button class="btn" id="b-recent" title="Recent files">Recent ▾</button>
+  <button class="btn" data-cmd="save" title="Save (Ctrl+S)">Save</button>
+  <button class="btn" data-cmd="saveAs" title="Save As (Ctrl+Shift+S)">Save As</button>
+  <button class="btn" data-cmd="exportHtml" title="Export as HTML (Ctrl+E)">Export HTML</button>
+  <button class="btn" data-cmd="exportPdf" title="Export as PDF (Ctrl+Shift+E)">Export PDF</button>
+  <button class="btn" id="b-print" title="Print / Save as PDF (Ctrl+P)">Print</button>
+  <span class="sep"></span>
+  <span class="group" id="g-mode">
+    <button class="btn" data-mode="markdown" title="Markdown mode">Markdown</button>
+    <button class="btn" data-mode="html" title="HTML mode">HTML</button>
+  </span>
+  <span class="sep"></span>
+  <span class="group" id="g-view">
+    <button class="btn" data-view="editor" title="Editor only (Ctrl+1)">Editor</button>
+    <button class="btn" data-view="split" title="Split (Ctrl+2)">Split</button>
+    <button class="btn" data-view="preview" title="Preview only (Ctrl+3)">Preview</button>
+  </span>
+  <button class="btn" id="b-toggle" title="Show / hide preview (Ctrl+\)">Hide Preview</button>
+  <span class="spacer"></span>
+  <button class="btn" id="b-find" title="Find / Replace (Ctrl+F)">Find</button>
+  <button class="btn" id="b-opts" title="Options">Options ▾</button>
+  <button class="btn" id="b-theme" title="Toggle theme">Dark</button>
+</div>
+<div id="recent" class="menu"></div>
+<div id="fmtmenu" class="menu"></div>
+<div id="opts">
+  <label><input type="checkbox" id="c-fmt" checked>Format bar</label>
+  <label><input type="checkbox" id="c-outline">Outline</label>
+  <label><input type="checkbox" id="c-sync" checked>Sync scroll</label>
+  <label title="Alt+Z"><input type="checkbox" id="c-wrap" checked>Wrap lines</label>
+  <label><input type="checkbox" id="c-pair" checked>Auto-close brackets</label>
+  <label><input type="checkbox" id="c-spell">Spell check</label>
+  <label title="Save automatically 2 s after typing stops (saved files only)"><input type="checkbox" id="c-autosave">Autosave</label>
+  <label><input type="checkbox" id="c-restore" checked>Reopen last file on start</label>
+</div>
+<div id="fmtbar">
+  <button class="btn" id="b-outline" title="Outline (Ctrl+Shift+O)">☰ Outline</button>
+  <span class="sep"></span>
+  <button class="btn" data-fmt="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
+  <button class="btn" data-fmt="redo" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">↷ Redo</button>
+  <span class="sep"></span>
+  <button class="btn" data-fmt="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+  <button class="btn" data-fmt="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+  <button class="btn" data-fmt="strike" title="Strikethrough (Ctrl+Shift+X)"><s>S</s></button>
+  <button class="btn" data-fmt="code" title="Inline code (Ctrl+`)"><code>`code`</code></button>
+  <span class="sep"></span>
+  <button class="btn" data-fmt="h1" title="Heading 1 (Ctrl+Alt+1)">H1</button>
+  <button class="btn" data-fmt="h2" title="Heading 2 (Ctrl+Alt+2)">H2</button>
+  <button class="btn" data-fmt="h3" title="Heading 3 (Ctrl+Alt+3)">H3</button>
+  <button class="btn" data-fmt="p" title="Normal text (Ctrl+Alt+0)">¶</button>
+  <span class="sep"></span>
+  <button class="btn" data-fmt="ul" title="Bulleted list (Ctrl+Shift+8)">• List</button>
+  <button class="btn" data-fmt="ol" title="Numbered list (Ctrl+Shift+7)">1. List</button>
+  <button class="btn" data-fmt="task" title="Task list (Ctrl+Shift+9) — toggle done with Ctrl+Enter">☐ Task</button>
+  <button class="btn" data-fmt="quote" title="Quote (Ctrl+Shift+.)">❝ Quote</button>
+  <span class="sep"></span>
+  <button class="btn" data-fmt="link" title="Link (Ctrl+K)">Link</button>
+  <button class="btn" data-fmt="image" title="Image (Ctrl+Shift+K)">Image</button>
+  <button class="btn" data-fmt="codeblock" title="Code block">Code Block</button>
+  <button class="btn" data-fmt="table" title="Table">Table</button>
+  <button class="btn" data-fmt="hr" title="Horizontal rule">Rule</button>
+  <button class="btn" data-fmt="date" title="Insert date (Ctrl+D)">Date</button>
+</div>
+<div id="findbar">
+  <input type="text" id="f-q" placeholder="Find" spellcheck="false">
+  <input type="text" id="f-r" placeholder="Replace" spellcheck="false">
+  <button class="btn" id="f-prev" title="Previous (Shift+Enter / Shift+F3)">Prev</button>
+  <button class="btn" id="f-next" title="Next (Enter / F3)">Next</button>
+  <button class="btn" id="f-rep">Replace</button>
+  <button class="btn" id="f-all">Replace All</button>
+  <label class="chk"><input type="checkbox" id="f-case">Match case</label>
+  <span id="findcount"></span>
+  <span class="spacer"></span>
+  <button class="btn" id="f-close" title="Close (Esc)">Close</button>
+</div>
+<div id="main">
+  <aside id="outline"></aside>
+  <div id="work">
+  <div id="edpane"><div id="editor"></div></div>
+  <div id="divider" title="Drag to resize, double-click to reset"></div>
+  <div id="ghost"></div>
+  <div id="pvpane"><iframe id="preview" sandbox="allow-scripts allow-modals allow-forms"></iframe></div>
+  </div>
+</div>
+<div id="status">
+  <span id="st-name">Untitled</span><span id="st-dirty"></span>
+  <span id="st-mode">Markdown</span>
+  <span class="spacer" style="flex:1"></span>
+  <button class="stbtn" id="st-enc" title="Encoding used when saving">UTF-8</button>
+  <button class="stbtn" id="st-eol" title="Line endings used when saving (click to change)">LF</button>
+  <span class="zoom" title="Zoom (Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+wheel)">
+    <button id="z-out">−</button><button id="zoomv" title="Reset zoom">100%</button><button id="z-in">+</button>
+  </span>
+  <span id="st-pos">Ln 1, Col 1</span>
+  <span id="st-count">0 words · 0 chars</span>
+</div>
+<div id="toast"></div>
+<script>/*__EDITOR_JS__*/</script>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const frame = $('#preview'), main = $('#main');
+const PREVIEW_CSS = $('#preview-css').textContent;
+const DOC_BASE = new URL('doc/', location.href).href;
+const post = o => window.ipc.postMessage(JSON.stringify(o));
+const store = {
+  // "mdlive." = settings saved under the project's former name
+  get(k, d) {
+    try {
+      const v = localStorage.getItem('gloomywriter.' + k) ?? localStorage.getItem('mdlive.' + k);
+      return v === null ? d : JSON.parse(v);
+    } catch { return d; }
+  },
+  set(k, v) { try { localStorage.setItem('gloomywriter.' + k, JSON.stringify(v)); } catch {} },
+};
+
+let mode = 'markdown', view = store.get('view', 'split'), lastSplitView = 'split';
+let dirty = false, pending = false, timer = 0, countTimer = 0;
+let lastHtml = '', shellReady = false, pvRatio = 0, theme, docPath = '';
+let zoom = store.get('zoom', 1);
+
+/* ---------- editor (CodeMirror 6, see ui-src/editor.js) ---------- */
+const E = MDEditor.create($('#editor'), {
+  onChange: onEdited,
+  onSelection: () => { updatePos(); markOutline(); },
+});
+const previewVisible = () => view !== 'editor';
+// Debounce delays grow with document size so big files don't re-render on every pause.
+function sizeDelay(base, per, cap) { return base + Math.min(cap, E.length() / per); }
+
+/* ---------- edit -> render pipeline ---------- */
+function onEdited() {
+  if (!dirty) { dirty = true; post({ t: 'dirty' }); showDirty(); }
+  schedule();
+  clearTimeout(countTimer); countTimer = setTimeout(updateCounts, sizeDelay(250, 20000, 1500));
+  scheduleOutline();
+  scheduleAutosave();
+  scheduleSnapshot();
+}
+function schedule() {
+  pending = true;
+  clearTimeout(timer);
+  timer = setTimeout(flush, mode === 'html' ? sizeDelay(300, 5000, 1200) : sizeDelay(50, 20000, 400));
+}
+// The full text goes to Rust only when Rust needs it: to render the Markdown preview,
+// and with commands that save, export or may have to save (see cmd()).
+function flush() {
+  clearTimeout(timer);
+  if (!pending) return;
+  pending = false;
+  if (mode === 'html') renderHtml();
+  else if (previewVisible()) post({ t: 'edit', text: E.getText(), render: true });
+}
+const ALWAYS_TEXT = new Set(['save', 'saveAs', 'exportHtml', 'exportPdf', 'render']);
+const TEXT_IF_DIRTY = new Set(['new', 'open', 'openPath', 'close']);
+function cmd(name, extra) {
+  clearTimeout(timer); pending = false;
+  if (mode === 'html' && previewVisible()) renderHtml();
+  const msg = Object.assign({ t: name }, extra);
+  if (ALWAYS_TEXT.has(name) || (dirty && TEXT_IF_DIRTY.has(name)) || (name === 'mode' && extra.mode === 'markdown')) {
+    msg.text = E.getText();
+  }
+  post(msg);
+}
+// Crash recovery: Rust keeps a copy of unsaved work, refreshed after a pause in typing.
+let snapTimer = 0;
+function scheduleSnapshot() {
+  clearTimeout(snapTimer);
+  snapTimer = setTimeout(() => { if (dirty) post({ t: 'snapshot', text: E.getText() }); }, 4000);
+}
+
+/* ---------- preview: markdown (patched in a sandboxed shell) ---------- */
+// Messages understood by both preview scripts: scroll, heading, zoom.
+// Both forward shortcuts and Ctrl+wheel to the parent.
+const FRAME_COMMON = `
+  function setRatio(r){var m=document.scrollingElement;if(m)m.scrollTop=r*(m.scrollHeight-m.clientHeight);}
+  function common(d){
+    if(d.scroll!==undefined) setRatio(d.scroll);
+    if(d.zoom) document.documentElement.style.zoom=d.zoom;
+    if(d.heading!==undefined){var hs=document.querySelectorAll('h1,h2,h3,h4,h5,h6'); if(hs[d.heading]) hs[d.heading].scrollIntoView();}
+  }
+  addEventListener('scroll',function(){var m=document.scrollingElement;parent.postMessage({ratio:m.scrollTop/Math.max(1,m.scrollHeight-m.clientHeight)},'*');},{passive:true});
+  addEventListener('keydown',function(e){
+    if(e.ctrlKey||e.metaKey||e.key==='F3'||e.key==='F11'||(e.altKey&&e.key.toLowerCase()==='z')){
+      var k=e.key.toLowerCase(); if((e.ctrlKey||e.metaKey)&&(k==='c'||k==='a'||k==='x'||k==='v')) return;
+      e.preventDefault(); parent.postMessage({key:{key:e.key,ctrl:e.ctrlKey||e.metaKey,shift:e.shiftKey,alt:e.altKey}},'*');
+    }
+  },true);
+  addEventListener('wheel',function(e){ if(e.ctrlKey){ e.preventDefault(); parent.postMessage({zoomStep:e.deltaY<0?1:-1},'*'); } },{passive:false});
+`;
+const SHELL_SCRIPT = `
+(function(){
+  function patch(html){
+    var t=document.createElement('template'); t.innerHTML=html;
+    var b=document.body, on=Array.prototype.slice.call(b.childNodes), nn=Array.prototype.slice.call(t.content.childNodes);
+    var s=0; while(s<on.length&&s<nn.length&&on[s].isEqualNode(nn[s])) s++;
+    var eo=on.length-1, en=nn.length-1;
+    while(eo>=s&&en>=s&&on[eo].isEqualNode(nn[en])){eo--;en--;}
+    var ref=on[eo+1]||null, i;
+    for(i=s;i<=eo;i++) b.removeChild(on[i]);
+    for(i=s;i<=en;i++) b.insertBefore(nn[i],ref);
+  }
+  ${FRAME_COMMON}
+  addEventListener('message',function(e){
+    var d=e.data||{};
+    if(d.html!==undefined) patch(d.html);
+    if(d.theme) document.documentElement.setAttribute('data-theme',d.theme);
+    common(d);
+  });
+  addEventListener('click',function(e){
+    var a=e.target.closest&&e.target.closest('a[href]'); if(!a) return;
+    var h=a.getAttribute('href');
+    if(h.charAt(0)==='#'){ e.preventDefault(); var el=document.getElementById(decodeURIComponent(h.slice(1)))||document.getElementsByName(h.slice(1))[0]; if(el) el.scrollIntoView(); return; }
+    e.preventDefault(); parent.postMessage({openUrl:a.href},'*');
+  });
+  parent.postMessage({ready:1},'*');
+})();`;
+
+function buildShell() {
+  shellReady = false;
+  setFrameDoc('<!DOCTYPE html><html data-theme="' + theme + '" style="zoom:' + zoom + '"><head><meta charset="utf-8">' +
+    '<base href="' + DOC_BASE + '"><style>' + PREVIEW_CSS + '</style>' +
+    '<script>' + SHELL_SCRIPT + '<\/script></head><body class="markdown-body"></body></html>');
+}
+function toFrame(msg) { if (frame.contentWindow) frame.contentWindow.postMessage(msg, '*'); }
+// Replacing srcdoc while the previous document is still loading can be ignored by the
+// browser, so documents are loaded one at a time; only the newest pending one is kept.
+let frameBusy = false, frameNext = null, frameGuard = 0;
+function setFrameDoc(doc) {
+  if (frameBusy) { frameNext = doc; return; }
+  frameBusy = true;
+  clearTimeout(frameGuard);
+  frameGuard = setTimeout(frameLoaded, 2000); // never stay blocked
+  frame.srcdoc = doc;
+}
+function frameLoaded() {
+  clearTimeout(frameGuard);
+  frameBusy = false;
+  if (frameNext !== null) { const d = frameNext; frameNext = null; setFrameDoc(d); }
+}
+frame.addEventListener('load', frameLoaded);
+
+window.addEventListener('message', e => {
+  if (e.source !== frame.contentWindow) return;
+  const d = e.data || {};
+  if (d.ready && mode === 'markdown') {
+    shellReady = true;
+    toFrame({ html: lastHtml, scroll: $('#c-sync').checked ? edRatio() : pvRatio, zoom });
+  }
+  if (typeof d.ratio === 'number') pvRatio = d.ratio;
+  if (typeof d.openUrl === 'string') post({ t: 'openUrl', url: d.openUrl });
+  if (typeof d.zoomStep === 'number') zoomBy(d.zoomStep);
+  if (d.key && typeof d.key.key === 'string') handleKey({ key: d.key.key, code: '', ctrlKey: !!d.key.ctrl, metaKey: false, shiftKey: !!d.key.shift, altKey: !!d.key.alt, preventDefault() {} });
+});
+
+/* ---------- preview: html (full document, reloaded) ---------- */
+function helperScript(ratio) {
+  return '<script>(function(){' + FRAME_COMMON +
+    'document.documentElement.style.zoom=' + zoom + ';' +
+    'addEventListener("message",function(e){common(e.data||{});});' +
+    'addEventListener("DOMContentLoaded",function(){setRatio(' + ratio + ');});' +
+    'addEventListener("load",function(){setRatio(' + ratio + ');});' +
+    '})();<\/script>';
+}
+function renderHtml() {
+  if (!previewVisible() || mode !== 'html') return;
+  const src = E.getText();
+  const ratio = $('#c-sync').checked ? edRatio() : pvRatio;
+  let inject = helperScript(ratio);
+  if (!/<base[\s>]/i.test(src)) inject = '<base href="' + DOC_BASE + '">' + inject;
+  let m = /<head(\s[^>]*)?>/i.exec(src);
+  if (!m) m = /^\s*<!doctype[^>]*>/i.exec(src);
+  if (!m) m = /<html(\s[^>]*)?>/i.exec(src);
+  setFrameDoc(m ? src.slice(0, m.index + m[0].length) + inject + src.slice(m.index + m[0].length) : inject + src);
+}
+
+function refreshPreview() {
+  if (!previewVisible()) return;
+  if (mode === 'markdown') { if (!shellReady) buildShell(); cmd('render'); }
+  else renderHtml();
+}
+
+/* ---------- scroll sync ---------- */
+const scroller = E.scrollDOM;
+function edRatio() { return scroller.scrollTop / Math.max(1, scroller.scrollHeight - scroller.clientHeight); }
+let scrollRaf = 0, syncHoldUntil = 0;
+scroller.addEventListener('scroll', () => {
+  if (!$('#c-sync').checked || !previewVisible() || scrollRaf || performance.now() < syncHoldUntil) return;
+  scrollRaf = requestAnimationFrame(() => { scrollRaf = 0; toFrame({ scroll: edRatio() }); });
+}, { passive: true });
+
+/* ---------- API called from Rust ---------- */
+window.App = {
+  load(d) {
+    clearTimeout(timer); pending = false;
+    // keepView: reloaded after an outside change -> keep caret and scroll position
+    const keep = d.keepView ? { sel: E.sel(), top: E.topPos() } : null;
+    dirty = !!d.dirty; lastHtml = ''; if (!keep) pvRatio = 0;
+    E.setText(d.text);          // also resets undo history
+    setMode(d.mode, false);
+    if (keep) {
+      const n = E.length();
+      E.setSel(Math.min(keep.sel[0], n), Math.min(keep.sel[1], n), false);
+      E.scrollToPos(Math.min(keep.top, n), 0);
+    } else {
+      scroller.scrollTop = 0;
+    }
+    showDirty();
+    updatePos(); E.focus();
+    clearTimeout(countTimer); countTimer = setTimeout(updateCounts, 150);
+    refreshOutline();
+  },
+  preview(html) {
+    lastHtml = html;
+    if (mode === 'markdown' && shellReady) toFrame({ html });
+  },
+  status(s) {
+    dirty = s.dirty;
+    $('#st-name').textContent = s.name;
+    $('#st-name').title = s.path || '';
+    docPath = s.path || '';
+    $('#st-mode').textContent = s.mode === 'html' ? 'HTML' : 'Markdown';
+    if (s.encoding) $('#st-enc').textContent = s.encoding;
+    if (s.eol) $('#st-eol').textContent = s.eol;
+    showDirty();
+  },
+  prefs(p) { $('#c-restore').checked = !!p.restore; },
+  recent(list) { recentList = list; },
+  dropped(path) { cmd('openPath', { path }); },
+  insertImage(d) { insertImageLink(d.path); },
+  toast(msg) {
+    const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 1800);
+  },
+  requestClose() { cmd('close'); },
+};
+function showDirty() { $('#st-dirty').textContent = dirty ? '● Modified' : ''; }
+
+/* ---------- mode / view / theme / zoom ---------- */
+function setMode(m, notify) {
+  mode = m;
+  E.setMode(m);
+  E.setPlaceholder(m === 'html' ? 'Start writing HTML… (or drop a file here)' : 'Start writing Markdown… (or drop a file here)');
+  document.querySelectorAll('#g-mode .btn').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  $('#st-mode').textContent = m === 'html' ? 'HTML' : 'Markdown';
+  shellReady = false;
+  if (m === 'markdown') { if (previewVisible()) buildShell(); }
+  else renderHtml();
+  setTimeout(refreshOutline, 0);
+  if (notify) cmd('mode', { mode: m });
+}
+function setView(v) {
+  if (v !== 'editor') lastSplitView = v;
+  const wasHidden = !previewVisible();
+  view = v; store.set('view', v);
+  document.body.classList.remove('v-editor', 'v-split', 'v-preview');
+  document.body.classList.add('v-' + v);
+  document.querySelectorAll('#g-view .btn').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  $('#b-toggle').textContent = v === 'editor' ? 'Show Preview' : 'Hide Preview';
+  if (wasHidden && previewVisible()) refreshPreview();
+  if (!previewVisible()) unloadPreview();
+  if (v !== 'preview') E.focus();
+}
+// Free the preview document while it is hidden; it is rebuilt when shown again.
+function unloadPreview() {
+  shellReady = false;
+  setFrameDoc('');
+}
+function togglePreview() { setView(view === 'editor' ? (lastSplitView || 'split') : 'editor'); }
+function setTheme(t) {
+  theme = t; store.set('theme', t);
+  document.documentElement.dataset.theme = t;
+  $('#b-theme').textContent = t === 'dark' ? 'Light' : 'Dark';
+  if (mode === 'markdown') toFrame({ theme: t });
+}
+function setWrap(on) { E.setWrap(on); $('#c-wrap').checked = on; store.set('wrap', on); }
+// One zoom level for editor text and preview.
+function setZoom(z) {
+  zoom = Math.round(Math.min(3, Math.max(0.5, z)) * 10) / 10;
+  E.setFontSize(Math.round(14 * zoom * 10) / 10);
+  toFrame({ zoom });
+  $('#zoomv').textContent = Math.round(zoom * 100) + '%';
+  store.set('zoom', zoom);
+}
+function zoomBy(step) { setZoom(zoom + step * 0.1); }
+document.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
+
+/* ---------- divider ---------- */
+const div = $('#divider'), edpane = $('#edpane');
+const clampSplit = pct => Math.min(85, Math.max(15, pct));
+function setSplit(pct) { pct = clampSplit(pct); edpane.style.flexBasis = pct + '%'; store.set('split', pct); }
+// Resizing re-lays out both panes, so while dragging only a thin guide line moves;
+// the panes are resized once, on release.
+div.addEventListener('mousedown', e => {
+  e.preventDefault();
+  const r = $('#work').getBoundingClientRect(), ghost = $('#ghost');
+  let pct = clampSplit((e.clientX - r.left) / r.width * 100), raf = 0;
+  const place = () => { raf = 0; ghost.style.transform = 'translateX(' + (r.width * pct / 100 - 1) + 'px)'; };
+  place();
+  div.classList.add('drag'); main.classList.add('dragging');
+  const mv = ev => { pct = clampSplit((ev.clientX - r.left) / r.width * 100); if (!raf) raf = requestAnimationFrame(place); };
+  const up = () => {
+    if (raf) cancelAnimationFrame(raf);
+    div.classList.remove('drag'); main.classList.remove('dragging');
+    removeEventListener('mousemove', mv); removeEventListener('mouseup', up);
+    setSplit(pct);
+  };
+  addEventListener('mousemove', mv); addEventListener('mouseup', up);
+});
+div.addEventListener('dblclick', () => setSplit(50));
+
+/* ---------- status ---------- */
+function updatePos() {
+  const [line, col] = E.lineCol(), [a, b] = E.sel();
+  $('#st-pos').textContent = 'Ln ' + line + ', Col ' + col + (b > a ? ' (' + (b - a) + ' selected)' : '');
+}
+// Single pass, no regex arrays: stays fast on multi-MB documents.
+function updateCounts() {
+  const v = E.text(), n = v.length;
+  let words = 0, inWord = false;
+  for (let i = 0; i < n; i++) {
+    const c = v.charCodeAt(i);
+    if ((c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xAC00 && c <= 0xD7AF)) {
+      words++; inWord = false;
+    } else if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 39 || c === 45 || c === 0x2019 || (c >= 0xC0 && c <= 0x24F)) {
+      if (!inWord) { words++; inWord = true; }
+    } else inWord = false;
+  }
+  $('#st-count').textContent = words.toLocaleString('en') + ' words · ' + n.toLocaleString('en') + ' chars';
+}
+
+/* ---------- editing commands (format bar & shortcuts) ---------- */
+const isHtml = () => mode === 'html';
+const selRange = () => E.sel();
+const replaceRange = (a, b, text, selA, selB) => { E.replace(a, b, text, selA, selB); E.focus(); };
+/** Whole lines covering [a, b]. */
+function lineBounds(a, b) {
+  if (b > a && E.slice(b - 1, b) === '\n') b--;
+  return [E.lineStart(a), E.lineEnd(b)];
+}
+function wordAt(p) {
+  const from = Math.max(0, p - 200), text = E.slice(from, Math.min(E.length(), p + 200)), W = /[A-Za-z0-9_À-ɏ]/;
+  let a = p - from, b = p - from;
+  while (a > 0 && W.test(text[a - 1])) a--;
+  while (b < text.length && W.test(text[b])) b++;
+  return a < b ? [from + a, from + b] : null;
+}
+/** Wrap the selection (or the word at the caret) in pre/post; unwrap if already wrapped. */
+function wrapInline(pre, post, isWrapped) {
+  let [a, b] = selRange();
+  const s = E.slice(a, b);
+  const inside = isWrapped ? isWrapped(s) : (s.length >= pre.length + post.length && s.startsWith(pre) && s.endsWith(post));
+  if (inside) {
+    const inner = s.slice(pre.length, s.length - post.length);
+    return replaceRange(a, b, inner, a, a + inner.length);
+  }
+  const around = isWrapped && isWrapped.around ? isWrapped.around(a, b)
+    : E.slice(Math.max(0, a - pre.length), a) === pre && E.slice(b, b + post.length) === post;
+  if (around) return replaceRange(a - pre.length, b + post.length, s, a - pre.length, b - pre.length);
+  if (a === b) {
+    const w = wordAt(a);
+    if (!w) return replaceRange(a, b, pre + post, a + pre.length);
+    [a, b] = w;
+  }
+  const t = E.slice(a, b);
+  replaceRange(a, b, pre + t + post, a + pre.length, a + pre.length + t.length);
+}
+// "*x*" is italic, "**x**" is not (that's bold), "***x***" is both.
+const italicMd = s => s.length >= 2 && s[0] === '*' && s[s.length - 1] === '*' && (!s.startsWith('**') || s.startsWith('***'));
+italicMd.around = (a, b) => {
+  const before = E.slice(Math.max(0, a - 3), a), after = E.slice(b, b + 3);
+  let l = 0, r = 0;
+  while (l < before.length && before[before.length - 1 - l] === '*') l++;
+  while (r < after.length && after[r] === '*') r++;
+  const n = Math.min(l, r);
+  return n === 1 || n === 3;
+};
+const INLINE = {
+  bold:   { md: ['**', '**'], html: ['<strong>', '</strong>'] },
+  italic: { md: ['*', '*', italicMd], html: ['<em>', '</em>'] },
+  strike: { md: ['~~', '~~'], html: ['<del>', '</del>'] },
+  code:   { md: ['`', '`'], html: ['<code>', '</code>'] },
+};
+function fmtInline(kind) {
+  const f = INLINE[kind][isHtml() ? 'html' : 'md'];
+  wrapInline(f[0], f[1], f[2]);
+}
+function replaceLines(map) {
+  const [a, b] = selRange(), [s, e] = lineBounds(a, b);
+  const out = map(E.slice(s, e).split('\n')).join('\n');
+  if (a !== b) return replaceRange(s, e, out, s, s + out.length); // keep the block selected
+  replaceRange(s, e, out, Math.max(s, Math.min(s + out.length, a + out.length - (e - s))));
+}
+function setHeading(level) {
+  if (isHtml()) {
+    const strip = l => l.replace(/^(\s*)<h[1-6]\b[^>]*>/i, '$1').replace(/<\/h[1-6]>\s*$/i, '');
+    const same = level && new RegExp('^\\s*<h' + level + '[\\s>]', 'i');
+    return replaceLines(ls => ls.map(l => {
+      if (!l.trim()) return l;
+      const body = strip(l);
+      return level && !same.test(l) ? body.replace(/^(\s*)(.*)$/, '$1<h' + level + '>$2</h' + level + '>') : body;
+    }));
+  }
+  replaceLines(ls => {
+    const strip = l => l.replace(/^#{1,6}[ \t]+/, '');
+    const same = level && ls.filter(l => l.trim()).every(l => new RegExp('^#{' + level + '}[ \\t]').test(l));
+    if (ls.length === 1 && !ls[0].trim() && level) return ['#'.repeat(level) + ' '];
+    return ls.map(l => (!l.trim() ? l : level && !same ? '#'.repeat(level) + ' ' + strip(l) : strip(l)));
+  });
+}
+const LIST_RE = /^(\s*)([-*+][ \t]+\[[ xX]\][ \t]+|[-*+][ \t]+|\d+[.)][ \t]+)/;
+const LIST_KIND = {
+  ul: p => /^[-*+]$/.test(p),
+  task: p => /^[-*+]\s+\[[ xX]\]$/.test(p),
+  ol: p => /^\d+[.)]$/.test(p),
+};
+function toggleList(kind) {
+  if (isHtml()) {
+    if (kind === 'task') return App.toast('Task lists are Markdown only');
+    const tag = kind === 'ol' ? 'ol' : 'ul';
+    const [s, e] = lineBounds(...selRange());
+    const items = E.slice(s, e).split('\n').filter(l => l.trim());
+    const out = '<' + tag + '>\n' + (items.length ? items : ['']).map(l => '  <li>' + l.trim() + '</li>').join('\n') + '\n</' + tag + '>';
+    return replaceRange(s, e, out, s + out.length);
+  }
+  replaceLines(ls => {
+    const filled = ls.filter(l => l.trim());
+    const has = l => { const m = LIST_RE.exec(l); return !!m && LIST_KIND[kind](m[2].trim()); };
+    const remove = filled.length > 0 && filled.every(has);
+    let n = 0;
+    return ls.map(l => {
+      if (!l.trim() && filled.length) return l;
+      const m = LIST_RE.exec(l);
+      const indent = m ? m[1] : /^\s*/.exec(l)[0];
+      const body = m ? l.slice(m[0].length) : l.slice(indent.length);
+      if (remove) return indent + body;
+      const pre = kind === 'ul' ? '- ' : kind === 'task' ? '- [ ] ' : (++n) + '. ';
+      return indent + pre + body;
+    });
+  });
+}
+function toggleQuote() {
+  if (isHtml()) {
+    const [s, e] = lineBounds(...selRange());
+    const block = E.slice(s, e);
+    const m = /^\s*<blockquote>\n?([\s\S]*?)\n?<\/blockquote>\s*$/i.exec(block);
+    const out = m ? m[1] : '<blockquote>\n' + block + '\n</blockquote>';
+    return replaceRange(s, e, out, s + out.length);
+  }
+  replaceLines(ls => {
+    const filled = ls.filter(l => l.trim());
+    const remove = filled.length > 0 && filled.every(l => /^\s*>/.test(l));
+    return ls.map(l => remove ? l.replace(/^(\s*)>[ \t]?/, '$1') : (l.trim() || ls.length === 1 ? '> ' + l : l));
+  });
+}
+/** Ctrl+Enter: toggle "[ ]" <-> "[x]"; turns plain lines into tasks. */
+function toggleTask() {
+  if (isHtml()) return;
+  const [s, e] = lineBounds(...selRange());
+  const lines = E.slice(s, e).split('\n');
+  if (!lines.some(l => /^\s*[-*+]\s+\[[ xX]\]/.test(l))) return toggleList('task');
+  const pos = selRange()[0];
+  const out = lines.map(l => l.replace(/^(\s*[-*+]\s+\[)([ xX])(\])/, (m, a, c, b) => a + (c === ' ' ? 'x' : ' ') + b)).join('\n');
+  replaceRange(s, e, out, pos);
+}
+function insertLink(image) {
+  const [a, b] = selRange();
+  const t = E.slice(a, b);
+  const isUrl = /^(https?:\/\/|mailto:|www\.)\S+$/.test(t);
+  let out, sa, sb;
+  if (isHtml()) {
+    if (image) {
+      out = '<img src="' + (isUrl ? t : '') + '" alt="' + (isUrl ? '' : t) + '">';
+      sa = sb = a + (isUrl ? out.length - 2 : 10);
+    } else if (isUrl) {
+      out = '<a href="' + t + '"></a>'; sa = sb = a + out.length - 4;
+    } else {
+      out = '<a href="">' + t + '</a>'; sa = sb = a + 9;
+    }
+  } else {
+    const bang = image ? '!' : '';
+    if (isUrl) { out = bang + '[](' + t + ')'; sa = sb = a + bang.length + 1; }
+    else { out = bang + '[' + t + '](url)'; sa = a + bang.length + t.length + 3; sb = sa + 3; }
+  }
+  replaceRange(a, b, out, sa, sb);
+}
+/** Insert a block on its own line(s) at the caret. */
+function insertBlock(text, selFrom, selLen) {
+  const [a, b] = selRange();
+  const before = a > 0 && E.slice(a - 1, a) !== '\n' ? '\n' : '';
+  const after = b < E.length() && E.slice(b, b + 1) !== '\n' ? '\n' : '';
+  const start = a + before.length;
+  replaceRange(a, b, before + text + after, start + selFrom, start + selFrom + (selLen || 0));
+}
+function codeBlock() {
+  const [a, b] = selRange();
+  if (a !== b) {
+    const [s, e] = lineBounds(a, b);
+    const block = E.slice(s, e);
+    const out = isHtml() ? '<pre><code>' + block + '</code></pre>' : '```\n' + block + '\n```';
+    return replaceRange(s, e, out, s + out.length);
+  }
+  if (isHtml()) insertBlock('<pre><code></code></pre>', 11);
+  else insertBlock('```\n\n```', 4);
+}
+function insertTable() {
+  if (isHtml()) {
+    insertBlock('<table>\n  <tr><th>Column 1</th><th>Column 2</th><th>Column 3</th></tr>\n' +
+      '  <tr><td></td><td></td><td></td></tr>\n</table>', 17, 8);
+  } else {
+    insertBlock('| Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n|  |  |  |', 2, 8);
+  }
+}
+function insertRule() { insertBlock(isHtml() ? '<hr>' : '---', isHtml() ? 4 : 3); }
+function insertDate() {
+  const d = new Date(), z = n => String(n).padStart(2, '0');
+  const t = d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate());
+  const [a, b] = selRange();
+  replaceRange(a, b, t, a + t.length);
+}
+function duplicateLines() {
+  const [a, b] = selRange(), [s, e] = lineBounds(a, b);
+  const block = E.slice(s, e), shift = block.length + 1;
+  replaceRange(e, e, '\n' + block, a + shift, b + shift);
+}
+const FMT = {
+  undo: () => { E.undo(); E.focus(); }, redo: () => { E.redo(); E.focus(); },
+  bold: () => fmtInline('bold'), italic: () => fmtInline('italic'),
+  strike: () => fmtInline('strike'), code: () => fmtInline('code'),
+  h1: () => setHeading(1), h2: () => setHeading(2), h3: () => setHeading(3), p: () => setHeading(0),
+  ul: () => toggleList('ul'), ol: () => toggleList('ol'), task: () => toggleList('task'), quote: toggleQuote,
+  link: () => insertLink(false), image: () => insertLink(true), codeblock: codeBlock,
+  table: insertTable, hr: insertRule, date: insertDate,
+};
+function runFmt(name) {
+  if (view === 'preview') setView(lastSplitView === 'preview' ? 'split' : lastSplitView || 'split');
+  FMT[name]();
+}
+
+/** Editor-only shortcuts (undo/redo, Tab, Enter list continuation, Alt+↑/↓ come from CodeMirror). */
+function editorShortcut(e) {
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), c = e.code;
+  if (!mod) return false;
+  if (e.altKey) {
+    if (/^(Digit|Numpad)[0-6]$/.test(c)) { setHeading(+c.slice(-1)); return true; }
+    return false;
+  }
+  if (e.shiftKey) {
+    if (c === 'Digit7') { toggleList('ol'); return true; }
+    if (c === 'Digit8') { toggleList('ul'); return true; }
+    if (c === 'Digit9') { toggleList('task'); return true; }
+    if (c === 'Period') { toggleQuote(); return true; }
+    if (k === 'x') { fmtInline('strike'); return true; }
+    if (k === 'k') { insertLink(true); return true; }
+    if (k === 'd') { duplicateLines(); return true; }
+    return false;
+  }
+  if (k === 'b') { fmtInline('bold'); return true; }
+  if (k === 'i') { fmtInline('italic'); return true; }
+  if (c === 'Backquote') { fmtInline('code'); return true; }
+  if (k === 'k') { insertLink(false); return true; }
+  if (k === 'd') { insertDate(); return true; }
+  if (e.key === 'Enter') { toggleTask(); return true; }
+  return false;
+}
+// Capture phase on the editor's root, so these win over CodeMirror's own keymap.
+E.view.dom.addEventListener('keydown', e => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (editorShortcut(e)) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+
+/* paste a URL over selected text -> link */
+E.view.dom.addEventListener('paste', e => {
+  const url = (e.clipboardData && e.clipboardData.getData('text/plain') || '').trim();
+  const [a, b] = selRange(), t = E.slice(a, b);
+  if (a === b || t.includes('\n') || !/^(https?:\/\/|mailto:)\S+$/.test(url)) return;
+  e.preventDefault(); e.stopPropagation();
+  const out = isHtml() ? '<a href="' + url + '">' + t + '</a>' : '[' + t + '](' + url + ')';
+  replaceRange(a, b, out, a + out.length);
+}, true);
+
+/* ---------- outline ---------- */
+let outlineItems = [], outlineTimer = 0;
+function parseOutline() {
+  const v = E.text(), items = [];
+  if (isHtml()) {
+    const re = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi;
+    let m;
+    while ((m = re.exec(v))) {
+      const text = m[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      items.push({ level: +m[1], text: text || '(untitled)', pos: m.index });
+    }
+    return items;
+  }
+  let pos = 0, fence = null;
+  for (const line of v.split('\n')) {
+    const f = /^\s*(```|~~~)/.exec(line);
+    if (f) { if (!fence) fence = f[1]; else if (f[1] === fence) fence = null; }
+    else if (!fence) {
+      const m = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/.exec(line);
+      if (m) items.push({ level: m[1].length, text: m[2], pos });
+    }
+    pos += line.length + 1;
+  }
+  return items;
+}
+const esc = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+function refreshOutline() {
+  if (!document.body.classList.contains('show-outline')) return;
+  outlineItems = parseOutline();
+  $('#outline').innerHTML = outlineItems.length
+    ? outlineItems.map((it, i) => '<div class="ol-item lv' + it.level + '" data-i="' + i + '" style="padding-left:' +
+        (10 + (it.level - 1) * 14) + 'px" title="' + esc(it.text) + '">' + esc(it.text) + '</div>').join('')
+    : '<div class="ol-empty">No headings</div>';
+  markOutline();
+}
+function scheduleOutline() {
+  clearTimeout(outlineTimer);
+  outlineTimer = setTimeout(refreshOutline, sizeDelay(250, 20000, 1000));
+}
+function markOutline() {
+  if (!outlineItems.length) return;
+  const p = selRange()[0];
+  let cur = -1;
+  for (let i = 0; i < outlineItems.length && outlineItems[i].pos <= p; i++) cur = i;
+  document.querySelectorAll('.ol-item.cur').forEach(x => x.classList.remove('cur'));
+  const el = document.querySelector('.ol-item[data-i="' + cur + '"]');
+  if (el) el.classList.add('cur');
+}
+function gotoHeading(i) {
+  const it = outlineItems[i];
+  if (!it) return;
+  syncHoldUntil = performance.now() + 400;
+  if (view !== 'preview') {
+    E.setSel(it.pos, it.pos, false);
+    E.scrollToPos(it.pos);
+    E.focus();
+  }
+  if (previewVisible()) toFrame({ heading: i });
+  markOutline();
+}
+$('#outline').addEventListener('click', e => {
+  const el = e.target.closest('.ol-item');
+  if (el) gotoHeading(+el.dataset.i);
+});
+function setOutline(on) {
+  document.body.classList.toggle('show-outline', on);
+  $('#c-outline').checked = on;
+  $('#b-outline').classList.toggle('on', on);
+  store.set('outline', on);
+  if (on) refreshOutline();
+}
+function toggleOutline() { setOutline(!document.body.classList.contains('show-outline')); }
+
+/* ---------- options menu ---------- */
+function closeOpts() { $('#opts').classList.remove('show'); }
+$('#b-opts').onclick = e => {
+  e.stopPropagation();
+  const o = $('#opts'), r = e.currentTarget.getBoundingClientRect();
+  o.style.top = (r.bottom + 4) + 'px';
+  o.style.right = (innerWidth - r.right) + 'px';
+  o.classList.toggle('show');
+};
+document.addEventListener('mousedown', e => { if (!e.target.closest('#opts, #b-opts')) closeOpts(); });
+function setFmtBar(on) { document.body.classList.toggle('no-fmt', !on); $('#c-fmt').checked = on; store.set('fmtbar', on); }
+function setSpell(on) { E.setSpell(on); $('#c-spell').checked = on; store.set('spell', on); }
+function setPair(on) { E.setPair(on); $('#c-pair').checked = on; store.set('pair', on); }
+$('#c-fmt').onchange = e => setFmtBar(e.target.checked);
+$('#c-outline').onchange = e => setOutline(e.target.checked);
+$('#c-pair').onchange = e => setPair(e.target.checked);
+$('#c-spell').onchange = e => setSpell(e.target.checked);
+$('#c-autosave').onchange = e => { store.set('autosave', e.target.checked); scheduleAutosave(); };
+$('#b-outline').onclick = toggleOutline;
+document.querySelectorAll('[data-fmt]').forEach(b => {
+  b.addEventListener('mousedown', e => e.preventDefault()); // keep the editor selection
+  b.onclick = () => runFmt(b.dataset.fmt);
+});
+
+/* ---------- recent files / format menus ---------- */
+let recentList = [];
+function closeMenus() { document.querySelectorAll('.menu.show').forEach(m => m.classList.remove('show')); }
+function openMenu(menu, anchor, html, alignRight) {
+  const show = !menu.classList.contains('show');
+  closeMenus(); closeOpts();
+  if (!show) return;
+  menu.innerHTML = html;
+  const r = anchor.getBoundingClientRect();
+  menu.style.left = menu.style.right = menu.style.top = menu.style.bottom = '';
+  if (alignRight) menu.style.right = (innerWidth - r.right) + 'px'; else menu.style.left = r.left + 'px';
+  if (r.top > innerHeight / 2) menu.style.bottom = (innerHeight - r.top + 4) + 'px';
+  else menu.style.top = (r.bottom + 4) + 'px';
+  menu.classList.add('show');
+}
+$('#b-recent').onclick = e => {
+  e.stopPropagation();
+  const items = recentList.length
+    ? recentList.map((r, i) => '<div class="mi' + (r.exists ? '' : ' missing') + '" data-i="' + i + '" title="' + esc(r.path) + '">' +
+        esc(r.name) + '<small>' + esc(r.dir) + '</small></div>').join('') +
+      '<div class="sepline"></div><div class="mi" data-clear="1">Clear list</div>'
+    : '<div class="empty">No recent files</div>';
+  openMenu($('#recent'), e.currentTarget, items, false);
+};
+$('#recent').addEventListener('click', e => {
+  const el = e.target.closest('.mi');
+  if (!el) return;
+  closeMenus();
+  if (el.dataset.clear) return post({ t: 'clearRecent' });
+  const r = recentList[+el.dataset.i];
+  if (r) cmd('openPath', { path: r.path });
+});
+const ENCODINGS = ['UTF-8', 'UTF-8 BOM', 'UTF-16LE', 'Shift_JIS', 'EUC-JP', 'ISO-2022-JP', 'windows-1252', 'GBK', 'Big5', 'EUC-KR'];
+$('#st-enc').onclick = e => {
+  e.stopPropagation();
+  const cur = $('#st-enc').textContent;
+  openMenu($('#fmtmenu'), e.currentTarget,
+    '<div class="empty">Save with encoding:</div>' +
+    ENCODINGS.map(n => '<div class="mi' + (n === cur ? ' cur' : '') + '" data-enc="' + n + '">' + n + '</div>').join(''), true);
+};
+$('#fmtmenu').addEventListener('click', e => {
+  const el = e.target.closest('.mi');
+  if (!el) return;
+  closeMenus();
+  dirty = true; showDirty();
+  post({ t: 'setFormat', encoding: el.dataset.enc });
+});
+$('#st-eol').onclick = () => {
+  const next = $('#st-eol').textContent === 'CRLF' ? 'LF' : 'CRLF';
+  dirty = true; showDirty();
+  post({ t: 'setFormat', eol: next });
+};
+document.addEventListener('mousedown', e => { if (!e.target.closest('.menu, #b-recent, #st-enc')) closeMenus(); });
+$('#c-restore').onchange = e => post({ t: 'setRestore', on: e.target.checked });
+
+/* ---------- pasting images ---------- */
+// Images on the clipboard are saved by Rust into images/ next to the document; the
+// returned relative path is inserted as a link (insertImageLink).
+function insertImageLink(path) {
+  const [a, b] = selRange();
+  const out = isHtml() ? '<img src="' + path + '" alt="">' : '![](' + path.replace(/ /g, '%20') + ')';
+  replaceRange(a, b, out, a + out.length);
+}
+E.view.dom.addEventListener('paste', e => {
+  const dt = e.clipboardData;
+  if (!dt) return;
+  const item = [...(dt.items || [])].find(i => i.kind === 'file' && i.type.startsWith('image/'));
+  if (item) {
+    e.preventDefault(); e.stopPropagation();
+    const file = item.getAsFile(), ext = (item.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '');
+    const fr = new FileReader();
+    fr.onload = () => post({ t: 'pasteImage', ext, data: String(fr.result).split(',')[1] || '' });
+    fr.readAsDataURL(file);
+    return;
+  }
+  // Nothing usable in the web clipboard (e.g. a screenshot on Linux): ask the native side.
+  if (!dt.getData('text/plain') && !dt.getData('text/html')) {
+    e.preventDefault(); e.stopPropagation();
+    post({ t: 'pasteImageNative' });
+  }
+}, true);
+
+/* ---------- autosave ---------- */
+let autosaveTimer = 0;
+function scheduleAutosave() {
+  clearTimeout(autosaveTimer);
+  if (!$('#c-autosave').checked) return;
+  autosaveTimer = setTimeout(() => { if (dirty && docPath) cmd('save', { quiet: true }); }, 2000);
+}
+
+/* ---------- find / replace ---------- */
+const fb = $('#findbar'), fq = $('#f-q'), fr = $('#f-r');
+function openFind() {
+  fb.classList.add('show');
+  const [a, b] = selRange(), sel = E.slice(a, b);
+  if (sel && !sel.includes('\n')) fq.value = sel;
+  fq.focus(); fq.select(); countMatches();
+}
+function closeFind() { fb.classList.remove('show'); E.focus(); }
+const matchCase = () => $('#f-case').checked;
+/** Haystack and needle; case-folding only when it keeps offsets intact. */
+function searchSpace() {
+  const text = E.text(), q = fq.value;
+  if (matchCase()) return [text, q];
+  const h = text.toLowerCase(), n = q.toLowerCase();
+  return h.length === text.length && n.length === q.length ? [h, n] : [text, q];
+}
+function countMatches() {
+  const q = fq.value;
+  if (!q) { $('#findcount').textContent = ''; return 0; }
+  const [h, n] = searchSpace(), [a, b] = selRange();
+  let c = 0, cur = 0;
+  for (let i = h.indexOf(n); i !== -1; i = h.indexOf(n, i + n.length)) { c++; if (i === a && b - a === n.length) cur = c; }
+  $('#findcount').textContent = c ? (cur ? cur + ' of ' + c : c + ' matches') : 'No results';
+  return c;
+}
+function findNext(dir, keepFocus) {
+  if (!fq.value) return false;
+  const [h, n] = searchSpace(), [a, b] = selRange();
+  let i = dir > 0 ? h.indexOf(n, b) : (a > 0 ? h.lastIndexOf(n, a - 1) : -1);
+  if (i === -1) i = dir > 0 ? h.indexOf(n) : h.lastIndexOf(n);
+  if (i === -1) { countMatches(); return false; }
+  E.setSel(i, i + n.length);
+  if (!keepFocus) E.focus();
+  countMatches();
+  return true;
+}
+function replaceOne() {
+  const q = fq.value;
+  if (!q) return;
+  const [a, b] = selRange(), sel = E.slice(a, b);
+  if (matchCase() ? sel === q : sel.toLowerCase() === q.toLowerCase()) replaceRange(a, b, fr.value);
+  findNext(1, true);
+  fq.focus();
+}
+function replaceAll() {
+  if (!fq.value) return;
+  const [h, n] = searchSpace(), changes = [];
+  for (let i = h.indexOf(n); i !== -1; i = h.indexOf(n, i + n.length)) changes.push({ from: i, to: i + n.length, insert: fr.value });
+  if (!changes.length) { App.toast('No matches'); return; }
+  E.replaceMany(changes);
+  App.toast('Replaced ' + changes.length + ' occurrence' + (changes.length > 1 ? 's' : ''));
+  countMatches(); fq.focus();
+}
+fq.addEventListener('input', countMatches);
+fq.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); findNext(e.shiftKey ? -1 : 1, true); }
+  if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
+});
+fr.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); e.ctrlKey ? replaceAll() : replaceOne(); }
+  if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
+});
+$('#f-next').onclick = () => findNext(1, true);
+$('#f-prev').onclick = () => findNext(-1, true);
+$('#f-rep').onclick = replaceOne;
+$('#f-all').onclick = replaceAll;
+$('#f-close').onclick = closeFind;
+$('#f-case').onchange = countMatches;
+
+/* ---------- print ---------- */
+function doPrint() {
+  if (mode === 'markdown') {
+    // Print the rendered document in its own window-less frame.
+    const pf = document.createElement('iframe');
+    pf.style.cssText = 'position:fixed;width:0;height:0;border:0;left:-9999px';
+    pf.srcdoc = '<!DOCTYPE html><html data-theme="light"><head><meta charset="utf-8"><base href="' + DOC_BASE +
+      '"><title>' + $('#st-name').textContent.replace(/</g, '&lt;') + '</title><style>' + PREVIEW_CSS +
+      '</style></head><body class="markdown-body">' + lastHtml + '</body></html>';
+    pf.onload = () => { try { pf.contentWindow.focus(); pf.contentWindow.print(); } catch {} setTimeout(() => pf.remove(), 1000); };
+    flush(); setTimeout(() => document.body.appendChild(pf), 80);
+  } else {
+    App.toast('Use Export HTML and open it in a browser to print HTML documents');
+  }
+}
+
+/* ---------- toolbar & global shortcuts ---------- */
+document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => cmd(b.dataset.cmd));
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { if (b.dataset.mode !== mode) setMode(b.dataset.mode, true); });
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
+$('#b-toggle').onclick = togglePreview;
+$('#b-theme').onclick = () => setTheme(theme === 'dark' ? 'light' : 'dark');
+$('#b-find').onclick = openFind;
+$('#b-print').onclick = doPrint;
+$('#z-in').onclick = () => zoomBy(1);
+$('#z-out').onclick = () => zoomBy(-1);
+$('#zoomv').onclick = () => setZoom(1);
+$('#c-wrap').onchange = e => setWrap(e.target.checked);
+$('#c-sync').onchange = e => { store.set('sync', e.target.checked); if (e.target.checked) toFrame({ scroll: edRatio() }); };
+
+function handleKey(e) {
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  if (e.key === 'F3') { e.preventDefault(); if (!fq.value) openFind(); else findNext(e.shiftKey ? -1 : 1); return; }
+  if (e.key === 'F11') { e.preventDefault(); post({ t: 'fullscreen' }); return; }
+  if (e.altKey && !mod && k === 'z') { e.preventDefault(); setWrap(!$('#c-wrap').checked); return; }
+  if (!mod) {
+    if (e.key === 'Escape') {
+      if (document.querySelector('.menu.show')) closeMenus();
+      else if ($('#opts').classList.contains('show')) closeOpts();
+      else if (fb.classList.contains('show')) closeFind();
+    }
+    return;
+  }
+  if (e.altKey) return; // Ctrl+Alt+… belongs to the editor (headings)
+  const map = e.shiftKey ? {
+    s: () => cmd('saveAs'), o: toggleOutline, e: () => cmd('exportPdf'), '+': () => zoomBy(1),
+  } : {
+    n: () => cmd('new'), o: () => cmd('open'), e: () => cmd('exportHtml'), p: doPrint,
+    s: () => cmd('save'), f: openFind, h: openFind,
+    '\\': togglePreview, '1': () => setView('editor'), '2': () => setView('split'), '3': () => setView('preview'),
+    '=': () => zoomBy(1), '+': () => zoomBy(1), '-': () => zoomBy(-1), '0': () => setZoom(1),
+  };
+  const fn = map[k];
+  if (fn) { e.preventDefault(); fn(); }
+}
+document.addEventListener('keydown', handleKey, true);
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', e => e.preventDefault());
+
+/* ---------- init ---------- */
+setTheme(store.get('theme', matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+setWrap(store.get('wrap', true));
+$('#c-sync').checked = store.get('sync', true);
+$('#c-autosave').checked = store.get('autosave', false);
+setPair(store.get('pair', true));
+setSpell(store.get('spell', false));
+setFmtBar(store.get('fmtbar', true));
+setOutline(store.get('outline', false));
+setZoom(zoom);
+setSplit(store.get('split', 50));
+setView(view);
+setMode('markdown', false);
+post({ t: 'ready' });
+</script>
+</body>
+</html>

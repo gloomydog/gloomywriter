@@ -1,0 +1,34 @@
+# Local PKGBUILD: cd packaging/arch && makepkg -si
+# (kept out of the repo root because makepkg uses ./src as its scratch dir)
+pkgname=gloomywriter
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="Lightweight live Markdown / HTML editor (Rust + wry/WebKitGTK)"
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'cairo' 'pango' 'gdk-pixbuf2' 'libsoup3' 'dbus')
+optdepends=('noto-fonts-cjk: Japanese / CJK text'
+            'xdg-utils: open links from the preview in your browser')
+makedepends=('cargo')
+
+_root="$(realpath "$startdir/../..")"
+options=('!lto' '!debug')
+
+prepare() {
+  cd "$_root"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_root"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --frozen --profile dist
+}
+
+package() {
+  install -Dm755 "$srcdir/target/dist/gloomywriter" "$pkgdir/usr/bin/gloomywriter"
+  install -Dm644 "$_root/packaging/gloomywriter.desktop" "$pkgdir/usr/share/applications/gloomywriter.desktop"
+  install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

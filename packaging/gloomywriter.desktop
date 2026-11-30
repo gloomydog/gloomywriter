@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Gloomywriter
+Comment=Lightweight live Markdown / HTML editor
+Exec=gloomywriter %f
+Icon=accessories-text-editor
+Terminal=false
+Categories=Utility;TextEditor;Development;
+MimeType=text/markdown;text/x-markdown;text/html;text/plain;
+StartupWMClass=gloomywriter

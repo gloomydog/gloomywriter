@@ -1,0 +1,21 @@
+{
+  "name": "gloomywriter-editor",
+  "private": true,
+  "description": "CodeMirror 6 bundle embedded into Gloomywriter (src/ui/editor.js)",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6",
+    "@codemirror/commands": "^6",
+    "@codemirror/lang-html": "^6",
+    "@codemirror/lang-markdown": "^6",
+    "@codemirror/language": "^6",
+    "@codemirror/state": "^6",
+    "@codemirror/view": "^6",
+    "@lezer/highlight": "^1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25"
+  }
+}
