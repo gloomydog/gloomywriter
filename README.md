@@ -1,7 +1,7 @@
 # Gloomywriter
 
  Markdown / HTML editor built with Rust + [wry](https://github.com/tauri-apps/wry), using the OS WebView
-(WebKitGTK on Linux, WebView2 on Windows, WKWebView on macOS), so no browser engine is bundled.
+(WebKitGTK on Linux), so no browser engine is bundled.
 
 ![](docs/Screenshot_20261130_121140.png)
 ## Features
