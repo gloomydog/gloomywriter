@@ -1,7 +1,6 @@
 # Gloomywriter
 
-A lightweight live Markdown / HTML editor. Edit on the left, preview on the right.
-Built with Rust + [wry](https://github.com/tauri-apps/wry), using the OS WebView
+ Markdown / HTML editor built with Rust + [wry](https://github.com/tauri-apps/wry), using the OS WebView
 (WebKitGTK on Linux, WebView2 on Windows, WKWebView on macOS), so no browser engine is bundled.
 
 ## Features
@@ -145,19 +144,7 @@ packaging/           desktop entry, Arch PKGBUILD
 
 The preview runs in a sandboxed iframe without access to the app's IPC bridge.
 
-## Credits
-
-- Editor: [CodeMirror 6](https://codemirror.net/) (MIT)
-- Markdown: [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) (MIT)
-- WebView and window: [wry](https://github.com/tauri-apps/wry) (MIT / Apache-2.0),
-  [tao](https://github.com/tauri-apps/tao) (Apache-2.0)
-- Encoding: [encoding_rs](https://github.com/hsivonen/encoding_rs) ((MIT / Apache-2.0) and BSD-3-Clause),
-  [chardetng](https://github.com/hsivonen/chardetng) (MIT / Apache-2.0)
-
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the bundled editor code.
-
-Gloomywriter is not affiliated with the Rust Project or the Rust Foundation.
 
 ## License
 
-[MIT](LICENSE) © 2026 gloomydog
+MIT © 2026 gloomydog
