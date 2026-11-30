@@ -24,14 +24,6 @@
 - Markdown list and quote continuation on Enter, Tab/Shift+Tab to indent and outdent
 - Unsaved-change prompts on New, Open and window close
 
-Large embedded `data:...;base64,...` strings are folded in the editor into small chips
-such as `⟦image/png;base64 · 3.7 MB⟧`, which keeps loading, typing and highlighting fast.
-They are expanded again for the preview, saving, export and copy, so files are written unchanged.
-Deleting a chip deletes that embedded data.
-
-Only the changed blocks of the Markdown preview are updated, so images don't reload and
-large documents stay responsive. The preview is unloaded while hidden (Editor only).
-
 ## Keeping your files safe
 
 - **Encoding and line endings are preserved.** Files are decoded by BOM, then UTF-8, then a
