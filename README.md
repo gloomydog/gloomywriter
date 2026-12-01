@@ -18,6 +18,7 @@
   document and a link is inserted
 - Drag image files onto the editor: the caret follows the pointer and a link is inserted at
   the drop point (images outside the document's folder are copied into `images/`)
+- Image size: `![alt](img.png){width=300}` (also `height=`, `w=`/`h=`, units `px % em rem vw vh`)
 - TeX math in Markdown: `$...$` inline, `$$...$$` and ` ```math ` blocks for display math,
   rendered as MathML (by [math-core](https://github.com/tmke8/math-core); no JavaScript, so it
   also works in exported HTML and PDF)

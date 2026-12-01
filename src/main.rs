@@ -1042,8 +1042,94 @@ fn render_markdown(src: &str) -> String {
         }
         ev => Some(ev),
     });
-    html::push_html(&mut out, events);
+    html::push_html(&mut out, apply_image_attrs(events.collect()).into_iter());
     out
+}
+
+/// `![alt](src){width=300 height=50%}`: a `{...}` right after an image sets its size.
+/// The image is rendered as usual and the size added as an inline style. A brace group
+/// that isn't a valid size list is left alone as text.
+fn apply_image_attrs(events: Vec<MdEvent>) -> Vec<MdEvent> {
+    let mut out = Vec::with_capacity(events.len());
+    let mut it = events.into_iter().peekable();
+    while let Some(ev) = it.next() {
+        if !matches!(ev, MdEvent::Start(Tag::Image { .. })) {
+            out.push(ev);
+            continue;
+        }
+        let mut image = vec![ev];
+        let mut depth = 1;
+        for ev in it.by_ref() {
+            match ev {
+                MdEvent::Start(_) => depth += 1,
+                MdEvent::End(_) => depth -= 1,
+                _ => {}
+            }
+            image.push(ev);
+            if depth == 0 {
+                break;
+            }
+        }
+        // The parser may split text into several events: join those that follow the image.
+        let mut text = String::new();
+        while let Some(MdEvent::Text(t)) = it.peek() {
+            text.push_str(t);
+            it.next();
+        }
+        let parsed = text.strip_prefix('{').and_then(|r| {
+            let (inside, rest) = r.split_once('}')?;
+            Some((image_style(inside)?, rest))
+        });
+        match parsed {
+            Some((style, rest)) => {
+                let mut tag = String::new();
+                html::push_html(&mut tag, image.into_iter());
+                let tag = match tag.strip_suffix(" />") {
+                    Some(t) => format!("{t} style=\"{style}\" />"),
+                    None => tag,
+                };
+                out.push(MdEvent::InlineHtml(tag.into()));
+                if !rest.is_empty() {
+                    out.push(MdEvent::Text(rest.to_string().into()));
+                }
+            }
+            None => {
+                out.extend(image);
+                if !text.is_empty() {
+                    out.push(MdEvent::Text(text.into()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// "width=300 height=50%" -> "width:300px;height:50%". None if anything is not understood.
+fn image_style(attrs: &str) -> Option<String> {
+    let mut style = String::new();
+    let mut any = false;
+    for item in attrs.split_whitespace() {
+        let (key, val) = item.split_once('=')?;
+        let key = match key {
+            "width" | "w" => "width",
+            "height" | "h" => "height",
+            _ => return None,
+        };
+        let val = val.trim_matches(|c| c == '"' || c == '\'');
+        let num_end = val.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(val.len());
+        let (num, unit) = val.split_at(num_end);
+        if num.is_empty() || num.parse::<f64>().is_err() {
+            return None;
+        }
+        let unit = match unit {
+            "" => "px",
+            "px" | "%" | "em" | "rem" | "vw" | "vh" => unit,
+            _ => return None,
+        };
+        style.push_str(&format!("{key}:{num}{unit};"));
+        any = true;
+    }
+    any.then_some(style)
 }
 
 fn is_math_lang(lang: &CowStr) -> bool {
@@ -1223,6 +1309,20 @@ mod tests {
         assert!(h.contains("Cost $5 and $10."), "{h}");
         let e = render_markdown("$\\frac{a}$");
         assert!(e.contains("math-error"), "{e}");
+    }
+
+    #[test]
+    fn image_size() {
+        let h = render_markdown("![a cat](cat.png \"T\"){width=300} after\n");
+        assert!(h.contains("<img src=\"cat.png\" alt=\"a cat\" title=\"T\" style=\"width:300px;\" />"), "{h}");
+        assert!(h.contains(" after"), "{h}");
+        let h = render_markdown("![x](a.png){width=50% h=\"10em\"}\n");
+        assert!(h.contains("style=\"width:50%;height:10em;\""), "{h}");
+        // Not a size list: left as text, image untouched.
+        let h = render_markdown("![x](a.png){foo}\n");
+        assert!(h.contains("<img src=\"a.png\" alt=\"x\" />{foo}"), "{h}");
+        let h = render_markdown("![x](a.png){width=3;color:red}\n");
+        assert!(!h.contains("style="), "{h}");
     }
 
     #[test]
