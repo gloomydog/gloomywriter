@@ -138,6 +138,66 @@ export function create(parent, opts = {}) {
     if (cut) view.dispatch({ changes: { from: r.from, to: r.to }, userEvent: 'delete.cut' });
     return true;
   }
+  // WebKitGTK with inline preedit on (see main.rs): committing a composition fires
+  // deleteCompositionText + insertFromComposition, which re-insert text that is already in
+  // the document. CodeMirror reads that DOM change one position off, so "これは" became
+  // "ここれは" and the following line break was eaten. Cancel both and apply the commit
+  // ourselves (usually nothing to do: the preedit already equals the committed text).
+  // The DOM selection read back after the commit is shifted by one as well (Enter or
+  // Backspace then replaced the wrong range), so the caret is put after the committed text.
+  const ime = { start: -1, preedit: '', deleted: false, caret: -1 };
+  const imeFix = !/Chrome|Android|Mac|iPhone|iPad/.test(navigator.userAgent) && /AppleWebKit/.test(navigator.userAgent)
+    ? Prec.highest(EditorView.domEventHandlers({
+      compositionstart(e, view) {
+        Object.assign(ime, { start: view.state.selection.main.from, preedit: '', deleted: false, caret: -1 });
+        return false;
+      },
+      compositionupdate(e) { ime.preedit = e.data || ''; return false; },
+      beforeinput(e, view) {
+        if (e.inputType === 'deleteCompositionText') {
+          e.preventDefault(); ime.deleted = true;
+          return true;
+        }
+        if (e.inputType === 'insertFromComposition') {
+          e.preventDefault(); ime.deleted = false;
+          commitPreedit(view, e.data || '');
+          return true;
+        }
+        return false;
+      },
+      compositionend(e, view) {
+        // Cancelled composition: the delete came but no insert.
+        if (ime.deleted) { ime.deleted = false; commitPreedit(view, ''); }
+        // CodeMirror may still pick up the shifted DOM selection after this event.
+        const caret = ime.caret;
+        if (caret >= 0) setTimeout(() => {
+          const r = view.state.selection.main;
+          if (ime.caret === caret && caret <= view.state.doc.length && !(r.empty && r.head === caret))
+            view.dispatch({ selection: EditorSelection.cursor(caret) });
+          ime.caret = -1;
+        }, 0);
+        return false;
+      },
+    }))
+    : [];
+  function commitPreedit(view, text) {
+    const p = ime.preedit, doc = view.state.doc;
+    ime.preedit = '';
+    if (ime.start < 0 || ime.start + p.length > doc.length || doc.sliceString(ime.start, ime.start + p.length) !== p) {
+      // Lost track of the composition: insert at the caret, as the browser would.
+      if (text !== p) view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type.compose', scrollIntoView: true });
+      ime.caret = -1;
+      return;
+    }
+    ime.caret = ime.start + text.length;
+    view.dispatch({
+      changes: text === p ? [] : { from: ime.start, to: ime.start + p.length, insert: text },
+      selection: EditorSelection.cursor(ime.caret),
+      userEvent: text === p ? 'select' : 'input.type.compose',
+      scrollIntoView: true,
+    });
+  }
+
   const lang = new Compartment(), wrap = new Compartment(), pair = new Compartment();
   const spell = new Compartment(), ph = new Compartment();
 
@@ -172,6 +232,7 @@ export function create(parent, opts = {}) {
       syntaxHighlighting(highlight),
       baseTheme,
       tokenField,
+      imeFix,
       clipboard,
       wrapChars,
       listener,
