@@ -138,11 +138,12 @@ export function create(parent, opts = {}) {
     if (cut) view.dispatch({ changes: { from: r.from, to: r.to }, userEvent: 'delete.cut' });
     return true;
   }
-  // WebKitGTK with inline preedit on (see main.rs): committing a composition fires
-  // deleteCompositionText + insertFromComposition, which re-insert text that is already in
-  // the document. CodeMirror reads that DOM change one position off, so "これは" became
-  // "ここれは" and the following line break was eaten. Cancel both and apply the commit
-  // ourselves (usually nothing to do: the preedit already equals the committed text).
+  // WebKitGTK with inline preedit on (see main.rs): committing a composition (Enter) fires
+  // deleteCompositionText + insertFromComposition. The delete cannot be cancelled and
+  // removes the preedit; letting the browser re-insert it made CodeMirror read the DOM
+  // change one position off ("これは" became "ここれは" and the following line break was
+  // eaten). So the insert is cancelled and the committed text inserted here instead, where
+  // the preedit was. (If a WebKit lets the delete be cancelled, the preedit is replaced.)
   // The DOM selection read back after the commit is shifted by one as well (Enter or
   // Backspace then replaced the wrong range), so the caret is put after the committed text.
   const ime = { start: -1, preedit: '', deleted: false, caret: -1 };
@@ -155,7 +156,9 @@ export function create(parent, opts = {}) {
       compositionupdate(e) { ime.preedit = e.data || ''; return false; },
       beforeinput(e, view) {
         if (e.inputType === 'deleteCompositionText') {
-          e.preventDefault(); ime.deleted = true;
+          ime.deleted = true;
+          if (!e.cancelable) return false;
+          e.preventDefault();
           return true;
         }
         if (e.inputType === 'insertFromComposition') {
@@ -181,19 +184,26 @@ export function create(parent, opts = {}) {
     }))
     : [];
   function commitPreedit(view, text) {
-    const p = ime.preedit, doc = view.state.doc;
+    // Take in the DOM change of an uncancellable delete first. (`observer` is internal to
+    // CodeMirror; its own key handling flushes the same way.)
+    try { view.observer.flush(); } catch (_) { /* older/newer CodeMirror: the check below copes */ }
+    const p = ime.preedit, doc = view.state.doc, s = ime.start;
     ime.preedit = '';
-    if (ime.start < 0 || ime.start + p.length > doc.length || doc.sliceString(ime.start, ime.start + p.length) !== p) {
-      // Lost track of the composition: insert at the caret, as the browser would.
-      if (text !== p) view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type.compose', scrollIntoView: true });
-      ime.caret = -1;
-      return;
+    let from, to;
+    if (s >= 0 && p && s + p.length <= doc.length && doc.sliceString(s, s + p.length) === p) {
+      from = s; to = s + p.length;          // the preedit is still in the document: replace it
+    } else if (s >= 0 && s <= doc.length) {
+      from = to = s;                        // the delete went through: insert where it was
+    } else {
+      ({ from, to } = view.state.selection.main);
     }
-    ime.caret = ime.start + text.length;
+    if (!text && from === to) { ime.caret = -1; return; }
+    ime.caret = from + text.length;
+    const same = doc.sliceString(from, to) === text;
     view.dispatch({
-      changes: text === p ? [] : { from: ime.start, to: ime.start + p.length, insert: text },
+      changes: same ? [] : { from, to, insert: text },
       selection: EditorSelection.cursor(ime.caret),
-      userEvent: text === p ? 'select' : 'input.type.compose',
+      userEvent: same ? 'select' : 'input.type.compose',
       scrollIntoView: true,
     });
   }
@@ -203,8 +213,10 @@ export function create(parent, opts = {}) {
 
   const langExt = () => (cfg.mode === 'html' ? html() : markdown());
   // Markdown only: typing * _ ~ with a selection wraps it.
+  // (text is '' when an input method deletes, e.g. Backspace inside a Japanese preedit,
+  // and ''.includes would match: check the length, or deletions would be undone.)
   const wrapChars = EditorView.inputHandler.of((view, from, to, text) => {
-    if (!cfg.pair || cfg.mode !== 'markdown' || from === to || !'*_~'.includes(text)) return false;
+    if (!cfg.pair || cfg.mode !== 'markdown' || from === to || text.length !== 1 || !'*_~'.includes(text)) return false;
     const sel = view.state.sliceDoc(from, to);
     view.dispatch({
       changes: { from, to, insert: text + sel + text },
