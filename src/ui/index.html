@@ -401,23 +401,56 @@ const SHELL_SCRIPT = `
   // Unchanged top-level blocks are kept, so images don't reload. Blocks are compared in
   // their unresolved form (markers, not data): "shadow" runs parallel to body.childNodes
   // and holds the same node, or, for a block containing markers, its unresolved original.
+  // A changed block is updated in place (morph) rather than replaced, so an image in the
+  // same paragraph as the text being typed is not reloaded on every keystroke.
   var shadow=[];
+  function arr(l){ return Array.prototype.slice.call(l); }
+  function morph(o,n){
+    if(o.nodeType!==n.nodeType||o.nodeName!==n.nodeName) return false;
+    if(o.nodeType===3||o.nodeType===8){ if(o.data!==n.data) o.data=n.data; return true; }
+    if(o.nodeType!==1||o.nodeName==='SCRIPT') return false;
+    var i, a;
+    for(i=o.attributes.length-1;i>=0;i--){ a=o.attributes[i]; if(!n.hasAttribute(a.name)) o.removeAttribute(a.name); }
+    for(i=0;i<n.attributes.length;i++){ a=n.attributes[i]; if(o.getAttribute(a.name)!==a.value) o.setAttribute(a.name,a.value); }
+    var oc=arr(o.childNodes), nc=arr(n.childNodes);
+    // Children: keep the equal head and tail, morph the middle pairwise, replace the rest.
+    var s=0; while(s<oc.length&&s<nc.length&&oc[s].isEqualNode(nc[s])) s++;
+    var eo=oc.length-1, en=nc.length-1;
+    while(eo>=s&&en>=s&&oc[eo].isEqualNode(nc[en])){eo--;en--;}
+    var ref=oc[eo+1]||null, c, next;
+    for(i=s;i<=en;i++){
+      c=i<=eo?oc[i]:null;
+      if(c&&morph(c,nc[i])) continue;
+      next=c?c.nextSibling:ref;
+      if(c) o.removeChild(c);
+      o.insertBefore(nc[i],next);
+    }
+    for(i=Math.max(s,en+1);i<=eo;i++) o.removeChild(oc[i]);
+    return true;
+  }
   function patch(html){
     var t=document.createElement('template'); t.innerHTML=html;
-    var b=document.body, on=Array.prototype.slice.call(b.childNodes), nn=Array.prototype.slice.call(t.content.childNodes);
+    var b=document.body, on=arr(b.childNodes), nn=arr(t.content.childNodes);
     if(on.length!==shadow.length) shadow=on; // changed by a script in the document
     var marked=!!mark&&html.indexOf(mark)>=0;
+    var hasMark=function(n){ return marked&&(n.nodeType===1?n.outerHTML:n.textContent||'').indexOf(mark)>=0; };
+    // Compare against the shadow (unresolved) list, but edit the live nodes.
+    var i;
     var s=0; while(s<shadow.length&&s<nn.length&&shadow[s].isEqualNode(nn[s])) s++;
     var eo=shadow.length-1, en=nn.length-1;
     while(eo>=s&&en>=s&&shadow[eo].isEqualNode(nn[en])){eo--;en--;}
-    var ref=on[eo+1]||null, i, n;
-    for(i=s;i<=eo;i++) b.removeChild(on[i]);
+    var ref=on[eo+1]||null, mid=[], o, n;
     for(i=s;i<=en;i++){
-      n=nn[i];
-      if(marked&&(n.nodeType===1?n.outerHTML:n.textContent||'').indexOf(mark)>=0) n=resolve(n.cloneNode(true));
-      b.insertBefore(n,ref);
+      n=nn[i]; o=i<=eo?on[i]:null;
+      // Morph only plain blocks (no embedded-data markers on either side).
+      if(o&&shadow[i]===o&&!hasMark(n)&&morph(o,n)){ mid.push(o); continue; }
+      var next=o?o.nextSibling:ref;
+      if(o) b.removeChild(o);
+      b.insertBefore(hasMark(n)?resolve(n.cloneNode(true)):n,next);
+      mid.push(n);
     }
-    shadow=shadow.slice(0,s).concat(nn.slice(s,en+1),shadow.slice(eo+1));
+    for(i=Math.max(s,en+1);i<=eo;i++) b.removeChild(on[i]);
+    shadow=shadow.slice(0,s).concat(mid,shadow.slice(eo+1));
   }
   ${FRAME_COMMON}
   addEventListener('message',function(e){
