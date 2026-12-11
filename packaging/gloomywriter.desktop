@@ -2,8 +2,9 @@
 Type=Application
 Name=Gloomywriter
 Comment=Lightweight live Markdown / HTML editor
+Comment[ja]=軽量なライブプレビュー付き Markdown / HTML エディタ
 Exec=gloomywriter %f
-Icon=accessories-text-editor
+Icon=gloomywriter
 Terminal=false
 Categories=Utility;TextEditor;Development;
 MimeType=text/markdown;text/x-markdown;text/html;text/plain;

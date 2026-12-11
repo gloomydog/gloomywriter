@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="Lightweight live Markdown / HTML editor (Rust + wry/WebKitGTK)"
 arch=('x86_64' 'aarch64')
 license=('MIT')
-depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'cairo' 'pango' 'gdk-pixbuf2' 'libsoup3' 'dbus')
+depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'cairo' 'pango' 'gdk-pixbuf2' 'libsoup3' 'dbus' 'hicolor-icon-theme')
 optdepends=('noto-fonts-cjk: Japanese / CJK text'
             'xdg-utils: open links from the preview in your browser')
 makedepends=('cargo')
@@ -30,5 +30,10 @@ build() {
 package() {
   install -Dm755 "$srcdir/target/dist/gloomywriter" "$pkgdir/usr/bin/gloomywriter"
   install -Dm644 "$_root/packaging/gloomywriter.desktop" "$pkgdir/usr/share/applications/gloomywriter.desktop"
+  local s
+  for s in 16 32 48 64 128 256 512; do
+    install -Dm644 "$_root/packaging/icons/gloomywriter-$s.png" \
+      "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/gloomywriter.png"
+  done
   install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
