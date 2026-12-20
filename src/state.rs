@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::textio::atomic_write;
+use crate::textio::{atomic_write, atomic_write_private};
 
 const MAX_RECENT: usize = 12;
 
@@ -171,7 +171,7 @@ pub fn write_recovery(path: Option<&Path>, mode: &str, text: &str) {
     }
     let r = RecoveryRef { pid: std::process::id(), time: now_secs(), path, mode, text };
     if let Ok(json) = serde_json::to_vec(&r) {
-        let _ = atomic_write(&f, &json);
+        let _ = atomic_write_private(&f, &json);
     }
 }
 

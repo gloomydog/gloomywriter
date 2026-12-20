@@ -226,18 +226,36 @@ pub fn encode(text: &str, f: &Format) -> Result<Vec<u8>, usize> {
 /// Write via a temporary file in the same directory, fsync, then rename over the target,
 /// so a crash or a full disk never leaves a half-written file. Permissions are kept.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_file(path, false, bytes)
+}
+
+/// The same, but only the user may read the file, whatever the umask.
+pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_file(path, true, bytes)
+}
+
+fn write_file(path: &Path, private: bool, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = dir.join(format!(".{name}.gloomywriter-{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
 
     let result = (|| -> io::Result<()> {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let old = fs::metadata(path).ok().filter(|_| !private).map(|m| m.permissions());
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        // Never readable by more users than the final file, not even while it is written.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            opts.mode(if private { 0o600 } else { old.as_ref().map_or(0o666, |p| p.mode() & 0o777) });
+        }
+        let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        if let Ok(meta) = fs::metadata(path) {
-            let _ = fs::set_permissions(&tmp, meta.permissions());
+        if let Some(p) = old {
+            let _ = fs::set_permissions(&tmp, p);
         }
         fs::rename(&tmp, path)?;
         #[cfg(unix)]
@@ -396,6 +414,21 @@ mod tests {
         let f = Format::default().with_encoding_label("UTF-8 BOM").unwrap();
         assert!(f.bom && f.encoding == UTF_8);
         assert_eq!(f.label(), "UTF-8 BOM");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = std::env::temp_dir().join(format!("gloomywriter-gui-mode-{}", std::process::id()));
+        let mode = || fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        atomic_write(&p, b"one").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write(&p, b"two").unwrap();
+        assert_eq!(mode(), 0o640);
+        atomic_write_private(&p, b"three").unwrap();
+        assert_eq!(mode(), 0o600);
+        fs::remove_file(&p).unwrap();
     }
 
     #[test]
